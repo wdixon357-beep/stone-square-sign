@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const hash = value => createHash('sha256').update(value).digest('hex');
+const renderSuspended = 'Render suspended the dashboard (HTTP 503). Check the service and workspace billing in Render.';
 
 export async function expectedProduction(root = ROOT) {
   const { version } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
@@ -22,6 +23,10 @@ export async function checkProduction({ expected, commit, base = 'https://stone-
   const get = async pathname => {
     try {
       const response = await fetcher(new URL(pathname, base), { signal: AbortSignal.timeout(15000), cache: 'no-store' });
+      if (pathname === '/api/version' && response.status === 503 && response.headers.get('x-render-routing') === 'suspend') {
+        issues.push(renderSuspended);
+        return null;
+      }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return await response.text();
     } catch (error) {
@@ -29,11 +34,12 @@ export async function checkProduction({ expected, commit, base = 'https://stone-
       return null;
     }
   };
+  const versionText = await get('/api/version');
+  if (issues.includes(renderSuspended)) return issues;
   await Promise.all(Object.entries(expected.assets).map(async ([pathname, content]) => {
     const live = await get(pathname);
     if (live !== null && hash(live) !== hash(content)) issues.push(`${pathname}: live content does not match this release.`);
   }));
-  const versionText = await get('/api/version');
   if (versionText !== null) {
     try {
       const live = JSON.parse(versionText);
@@ -62,7 +68,7 @@ export async function waitForProduction({ check, waitMs = 0, intervalMs = 30000,
     const issues = await check();
     // A newer push can arrive while the requests are running.
     if (!await current()) return { superseded: true, issues: [] };
-    if (!issues.length || now() >= deadline) return { superseded: false, issues };
+    if (!issues.length || issues.includes(renderSuspended) || now() >= deadline) return { superseded: false, issues };
     progress(issues);
     await sleep(Math.min(intervalMs, Math.max(0, deadline - now())));
   }

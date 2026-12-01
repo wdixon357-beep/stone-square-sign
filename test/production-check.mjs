@@ -30,6 +30,18 @@ bodies['/api/ready'] = 'not json';
 assert.ok((await run()).some(issue => issue.includes('invalid readiness response')));
 bodies['/api/ready'] = ready;
 assert.ok((await run({ fetcher: async () => new Response('Unavailable', { status: 503 }) })).some(issue => issue.includes('HTTP 503')));
+const suspensionRequests = [];
+const suspended = await waitForProduction({
+  check: () => run({ fetcher: async url => {
+    suspensionRequests.push(url.pathname);
+    return new Response('Service Suspended', { status: 503, headers: { 'x-render-routing': 'suspend' } });
+  } }),
+  waitMs: 1200000,
+  sleep: async () => assert.fail('A confirmed hosting suspension should be reported immediately'),
+});
+assert.deepEqual(suspensionRequests, ['/api/version']);
+assert.equal(suspended.issues.length, 1);
+assert.match(suspended.issues[0], /Render suspended the dashboard.*workspace billing/);
 assert.ok((await run({ fetcher: async () => { throw Error('network unavailable'); } })).some(issue => issue.includes('network unavailable')));
 const broken = structuredClone(expected);
 broken.assets['/app.js'] += "\n$('missingRequiredControl').click(); $('optionalAbsentControl')?.click();";

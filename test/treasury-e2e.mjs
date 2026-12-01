@@ -30,6 +30,48 @@ try{
  check('Unknown confirmations block attestation',(await api(`/api/treasury/${r.id}/preparer-attest`,treasurer.token,'POST',{revision:r.revision})).status===409);
  check('Secretary cannot open or overwrite another preparer draft',(await api(`/api/treasury/${r.id}`,secretary.token,'PUT',{draft:completeTreasuryFixture,revision:r.revision})).status===404);
  const confidentialFixture={...cycleFixture,sourceNames:['private-statement-name.txt'],unmappedLines:['Private extracted source marker'],extractionNotes:['Private extraction marker']};
+ // Officer-entered rows awaiting a date correction belong in the draft even
+ // when their transactions cannot count toward the report.
+ const reviewDraft=structuredClone(cycleFixture);
+ reviewDraft.transactions.unshift(
+   {account:'checking',kind:'payment',description:'Payment awaiting a verified date',amount:'19.99',date:'',postedDateConfirmed:false},
+   {account:'checking',kind:'payment',description:'Payment from the previous period',amount:'29.50',date:r.draft.previousMeetingDate,postedDateConfirmed:true},
+ );
+ for (const [path,state] of Object.entries(cycleFixture.fieldReviews)) {
+   const transaction=/^transactions\.(\d+)\.(.+)$/.exec(path);
+   if(transaction) reviewDraft.fieldReviews[`transactions.${Number(transaction[1])+2}.${transaction[2]}`]=state;
+ }
+ reviewDraft.fieldReviews['transactions.0.amount']='confirmed';
+ reviewDraft.fieldReviews['transactions.1.amount']='corrected';
+ reviewDraft.fieldReviews['transactions.2.amount']='unresolved';
+ const reviewPdf=await api(`/api/treasury/${r.id}/preview`,treasurer.token,'POST',{draft:reviewDraft});
+ assert.equal(reviewPdf.status,200);
+ const reviewParser=new PDFParse({data:reviewPdf.data});
+ const reviewText=(await reviewParser.getText()).text;
+ await reviewParser.destroy();
+ check('Preview reports incomplete and outside-period manual rows without counting their activity',
+   reviewText.includes('Confirm the bank-posted date on activity row 1.')
+   && reviewText.includes('Activity row 2 is outside the fixed reporting period.')
+   && !reviewText.includes('Payment awaiting a verified date') && !reviewText.includes('Payment from the previous period'));
+ const incompleteSave=await api(`/api/treasury/${r.id}`,treasurer.token,'PUT',{draft:reviewDraft,revision:r.revision});
+ assert.equal(incompleteSave.status,200);
+ r=incompleteSave.data.report;
+ check('Saving retains both flagged rows and keeps review evidence on the corresponding transactions',
+   r.draft.transactions.length===cycleFixture.transactions.length+2
+   && r.draft.transactions[0].description==='Payment awaiting a verified date'
+   && r.draft.transactions[1].description==='Payment from the previous period'
+   && r.draft.transactions[2].description===cycleFixture.transactions[0].description
+   && r.draft.fieldReviews['transactions.0.amount']==='confirmed'
+   && r.draft.fieldReviews['transactions.1.amount']==='corrected'
+   && r.draft.fieldReviews['transactions.2.amount']==='unresolved');
+ check('The fixed period and account confirmations survive saving without unexplained totals',
+   r.draft.periodStart===cycleFixture.periodStart && r.draft.periodEnd===cycleFixture.periodEnd
+   && r.draft.accounts.every(account=>account.activityComplete)
+   && !r.calculation.issues.some(issue=>issue.includes('does not match the listed activity')));
+ const blockedAttestation=await api(`/api/treasury/${r.id}/preparer-attest`,treasurer.token,'POST',{revision:r.revision});
+ check('Attestation still rejects saved rows lacking a valid in-period posted date',
+   blockedAttestation.status===409 && blockedAttestation.data.error.includes('Confirm the bank-posted date on activity row 1.')
+   && blockedAttestation.data.error.includes('Activity row 2 is outside the fixed reporting period.'));
  response=await api(`/api/treasury/${r.id}`,treasurer.token,'PUT',{draft:confidentialFixture,revision:r.revision});check('Reconciled corrections save',response.status===200);r=response.data.report;
  const duplicateSource=new FormData();duplicateSource.set('intent','save');duplicateSource.set('sourceText',notes);
  const duplicateWaiting=(await api('/api/treasury/generate',secretary.token,'POST',duplicateSource)).data.report;

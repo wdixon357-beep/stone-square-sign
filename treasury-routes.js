@@ -305,7 +305,9 @@ export function mountTreasuryRoutes(app,{requireAuth,rateLimit,sendEmail,baseUrl
   app.put('/api/treasury/:id',requirePrepare,route(async(req,res)=>{
     const row=await record(req);if(!editable(row,req.user))throw error(403,'This report is read-only. Only its assigned preparing officer can edit it. The Worshipful Master can take over the report first.');revision(req,row);
     const saved=JSON.parse(row.draft_json),meetingCycle=treasuryWindowForDraft(saved)||await reportingWindow();
-    const draft=normalizeTreasury(applyTreasuryMeetingCycle(normalizeTreasury(req.body.draft),meetingCycle));
+    // Imported source still filters to the period. Keep the preparer's unresolved
+    // draft rows in order for review; calculations and attestation validate them.
+    const draft=normalizeTreasury(applyTreasuryMeetingCycle(normalizeTreasury(req.body.draft),meetingCycle,{excludeUncertain:false}));
     await withTransaction(async()=>{
       await assertAssistantRecordUnchanged(req);
       const result=await dbRun('UPDATE treasury_reports SET draft_json=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?',[JSON.stringify(draft),new Date().toISOString(),row.id,row.revision]);
@@ -319,7 +321,10 @@ export function mountTreasuryRoutes(app,{requireAuth,rateLimit,sendEmail,baseUrl
     res.type('application/pdf').send(pdf);
   }));
   app.post('/api/treasury/:id/preview',requirePrepare,route(async(req,res)=>{
-    const row=await record(req),saved=JSON.parse(row.draft_json),meetingCycle=treasuryWindowForDraft(saved)||await reportingWindow(),draft=editable(row,req.user)&&req.body.draft?normalizeTreasury(applyTreasuryMeetingCycle(normalizeTreasury(req.body.draft),meetingCycle)):saved;
+    const row=await record(req),saved=JSON.parse(row.draft_json),meetingCycle=treasuryWindowForDraft(saved)||await reportingWindow();
+    const draft=editable(row,req.user)&&req.body.draft
+      ? normalizeTreasury(applyTreasuryMeetingCycle(normalizeTreasury(req.body.draft),meetingCycle,{excludeUncertain:false}))
+      : saved;
     const snapshot=await signedSnapshot(row);
     const pdf=await buildTreasuryPdf({draft:finalized(row)&&snapshot?JSON.parse(snapshot.draft_json):draft,status:row.status,preparedBy:row.preparer_name,preparerRole:row.preparer_role,preparerSignature:bytes(snapshot?.signature_bytes)});
     res.type('application/pdf').send(pdf);
