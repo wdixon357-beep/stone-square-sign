@@ -134,6 +134,8 @@ const audit=(req,action,details)=>dbRun('INSERT INTO audit_events (user_id,actio
 const PORTAL='https://request.stonesquare22pha.org';
 const PORTAL_ATTESTATION_ORGANIZATION='Zeta Phi Beta Sorority, Incorporated, Gamma Alpha Rho Zeta Chapter';
 const unconfirmedPortalAction=()=>fail(502,'The action could not be confirmed. Refresh Building Requests and check the request before trying again.');
+const isPortalResponseFor=(payload,id)=>payload.ok===true&&typeof payload.request?.id==='string'
+ &&payload.request.id.trim().toUpperCase()===id.trim().toUpperCase();
 export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildingEmail=async()=>false,alertCache=createBuildingAlertCache()}){
  const alertKey=req=>JSON.stringify([req.user.id,req.user.role,resolvePermissions(req.user)]);
  let lastObservation=0;
@@ -303,7 +305,7 @@ export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildin
     return decide('data:image/png;base64,'+Buffer.from(signature.signature_bytes).toString('base64'));
    });
   }else payload=await decide(null);
-  if(payload.ok!==true||payload.request?.id!==req.params.id.trim().toUpperCase()||payload.request.status!==decision)throw unconfirmedPortalAction();
+  if(!isPortalResponseFor(payload,req.params.id)||payload.request.status!==decision)throw unconfirmedPortalAction();
   await syncRequests([payload.request]);
   await audit(req,'building_request_decided',{id:req.params.id,decision});
   const notificationWarnings=[];
@@ -321,7 +323,7 @@ export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildin
   const {revision}=req.body||{};if(typeof revision!=='string'||!revision)throw fail(400,'Review the current agreement before attesting.');
   const signature=await dbGet('SELECT signature_bytes FROM profile_signatures WHERE user_id=?',[req.user.id]);if(!signature?.signature_bytes)throw fail(409,'Save your signature profile before attesting.');
   const payload=await mutatePortal('/api/reservation?dashboard=1&attest='+encodeURIComponent(req.params.id),req,{revision,signatureData:'data:image/png;base64,'+Buffer.from(signature.signature_bytes).toString('base64')});
-  if(payload.ok!==true||payload.request?.id!==req.params.id.trim().toUpperCase()||payload.request.agreementStatus!=='fully_executed')throw unconfirmedPortalAction();
+  if(!isPortalResponseFor(payload,req.params.id)||payload.request.agreementStatus!=='fully_executed')throw unconfirmedPortalAction();
   await syncRequests([payload.request]);
   await audit(req,'building_agreement_attested',{id:req.params.id});
   const notificationWarnings=[];
