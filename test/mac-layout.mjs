@@ -47,6 +47,7 @@ assert.match(minutes, /AdaptiveControlBar[\s\S]*recordSummary\(record\)[\s\S]*re
 assert.match(minutes, /recordActions[\s\S]*ViewThatFits\(in: \.horizontal\)[\s\S]*recordActionControls/, 'minutes status and claim controls must stack before they clip');
 assert.match(views, /treasuryAlertButtons[\s\S]*HStack\(alignment: \.top[\s\S]*xmark\.circle\.fill/, 'Mac banking alerts must keep a compact dismiss control beside wrapped alert text');
 assert.match(views, /if alertCount > 0 \{[\s\S]*minutesReviewAlertButtons[\s\S]*treasuryAlertButtons[\s\S]*buildingAlertButtons/, 'individual review alerts must remain reachable in the redesigned dashboard');
+assert.match(views, /switch outcome \{\s*case \.opened: await model\.dismissTreasuryAlert\(alert\)\s*case \.noLongerPending: await model\.refreshTreasuryAlerts\(\)\s*case \.notOpened: break/, 'a blocked native Treasury Home alert must not be auto-dismissed');
 assert.match(views, /@State private var alertsExpanded = false[\s\S]*Button \{\s*alertsExpanded\.toggle\(\)/, 'alerts must start compact and remain expandable so destination pages have room to load');
 assert.match(views, /ScrollViewReader \{ scroll in[\s\S]*scroll\.scrollTo\("allDashboardTools", anchor: \.top\)/, 'Open Lodge Tools must move the visible page to the tool list');
 assert.match(views, /allToolsExpanded = true\s*toolJump \+= 1/, 'Open Lodge Tools must reveal the list before moving to it');

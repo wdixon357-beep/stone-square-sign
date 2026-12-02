@@ -21,4 +21,56 @@ t=setup();t.mode('retry');await t.workspace.submitRequest(t.form);t.workspace.co
 t=setup();t.permissions([]);await t.workspace.submitRequest(t.form);assert.equal(t.calls.length,0);
 t=setup();let release;t.workspace.checkRequestAvailability=()=>new Promise(resolve=>release=resolve);const first=t.workspace.submitRequest(t.form);await t.workspace.submitRequest(t.form);assert.equal(t.calls.length,0);release(true);await first;assert.equal(t.calls.filter(call=>call.init).length,1);
 t=setup();t.workspace.requestFormOpen=false;let opened=0;t.workspace.newRequest=()=>{opened++};await t.workspace.building();assert.equal(opened,1);assert.equal(t.calls.length,0,'Request-only account never fetches private queue');
+const tabStorage=new Map();
+global.sessionStorage={getItem:key=>tabStorage.get(key)||null,setItem:(key,value)=>tabStorage.set(key,value),removeItem:key=>tabStorage.delete(key)};
+try{
+  const started=setup();
+  started.mode('retry');
+  started.workspace.collectRequest=(_form,{rawTimes=false}={})=>({ ...structuredClone(draft), bathroomAccess:null,
+    bookings:rawTimes?[{date:draft.bookings[0].date,start:'6:00 PM',end:'8:00 PM'}]:structuredClone(draft.bookings),
+  });
+  await started.workspace.submitRequest(started.form);
+  const firstBody=started.calls.find(call=>call.init).init.body;
+  const key=started.workspace.requestDraftKey();
+  const saved=JSON.parse(tabStorage.get(key));
+  assert.deepEqual(saved.pendingSubmission,{submissionId:draft.submissionId,acknowledgeAvailabilityWarning:false});
+  assert.equal(saved.bookings[0].start,'6:00 PM');
+
+  const resumed=setup();
+  resumed.workspace.requestSubmissionId='new-identifier-that-must-not-replace-the-old-one';
+  resumed.workspace.collectRequest=BuildingCalendarWorkspace.prototype.collectRequest.bind(resumed.workspace);
+  const dateInputs=['date','start','end'].map(key=>Object.assign(new Element(),{dataset:{booking:key},value:''}));
+  const row={querySelectorAll:()=>dateInputs};
+  const rows={children:[row]};
+  const purpose=Object.assign(new Element(),{value:''}), phone=Object.assign(new Element(),{value:''});
+  const space=Object.assign(new Element(),{value:'Lodge building',checked:false});
+  const editable=[...dateInputs,purpose,phone,space];
+  editable.forEach(control=>{control.matches=()=>true;});
+  const elements={'#buildingBookingRows':rows,'[name="phone"]':phone,'[name="purpose"]':purpose,'#buildingRequestMessage':resumed.message};
+  const form={innerHTML:'Restored unfinished form',querySelector:selector=>elements[selector]||null,
+    querySelectorAll:selector=>selector==='.building-booking-row'?[row]:selector.startsWith('[name="space"]')?[space]:editable};
+  resumed.workspace.restoreRequestDraft(form);
+  assert.equal(resumed.calls.length,0,'Restoration never automatically transmits a request');
+  assert.equal(resumed.workspace.requestSubmissionId,draft.submissionId);
+  assert.equal(dateInputs[1].value,'6:00 PM');
+  assert.match(resumed.message.textContent,/previous submission has not been confirmed/);
+  assert.ok(editable.every(control=>control.disabled),'Pending fields stay locked through reload');
+
+  const another=setup();
+  another.workspace.user=()=>({id:3,role:'officer',permissions:['building.request']});
+  another.workspace.restoreRequestDraft(form);
+  assert.equal(another.workspace.pendingRequestPayload,undefined,'An unrelated account does not inherit the pending request');
+
+  resumed.mode('pending');
+  confirmed=false;
+  await resumed.workspace.submitRequest(form);
+  assert.equal(resumed.calls.length,0,'A deliberate retry confirmation remains required');
+  confirmed=true;
+  await resumed.workspace.submitRequest(form);
+  assert.equal(resumed.calls.length,1,'Retry skips availability checks that could find its own hold');
+  assert.deepEqual(JSON.parse(resumed.calls[0].init.body),JSON.parse(firstBody),'Reloaded request keeps the exact original id and content');
+  assert.match(form.innerHTML,/SSL-TEST/);
+  assert.equal(tabStorage.has(key),false,'A confirmed receipt clears the pending marker');
+  console.log('PASS: Building Request retry survives tab reload with the original identifier, requires confirmation, and stays scoped to the preparer account.');
+}finally{delete global.sessionStorage;}
 console.log('PASS: building form field parity, date limits, known/pending conflicts, availability acknowledgment, retry UUID, no identity payload, double-submit guard, request-only privacy.');

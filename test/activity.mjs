@@ -58,16 +58,24 @@ try{
  check('Concurrent first observations create one terminal recovered identity',(await dbGet('SELECT COUNT(*)::integer AS count FROM app_incidents WHERE reference=?',[freshMixed])).count===1&&(await raw(freshMixed)).state==='recovered');
  const newFailure='SS22-NEWOPEN1';await record(newFailure);const genuinelyOpen=await raw(newFailure);
  check('A new genuine failure reference remains open',genuinelyOpen.state==='open'&&genuinelyOpen.recovered_at===null);
+ const mislabeled='SS22-WRONGAREA';
+ const knownRoutes=[['/api/activity/heartbeat','Dashboard Activity'],['/api/auth/me','My Settings'],['/api/treasury/alerts','Treasurer Reports'],['/api/correspondence/alerts','Correspondence'],['/api/minutes/completion-alerts','Meeting Minutes']];
+ for(const [index,[path,area]] of knownRoutes.entries()){
+   const ref='SS22-ROUTEAREA'+index;await record(ref,{area:'reportGenerator',path:path+'?ignored=yes'});
+   check('Known background route is categorized in '+area,(await raw(ref)).area===area);
+ }
  const beforeConflict=await raw(ordered);
  const conflict=await fetch(base+'/api/activity/incidents',{method:'POST',headers:{Authorization:'Bearer fixture-other','Content-Type':'application/json'},body:JSON.stringify({reference:ordered,state:'open',path:'/api/building/alerts',status:503})});
  check('Another account cannot reopen or change a recovered incident',conflict.status===409&&JSON.stringify(await raw(ordered))===JSON.stringify(beforeConflict));
  const legacy='SS22-LEGACY01';const first=new Date(Date.now()-60000).toISOString(),recovered=new Date(Date.now()-30000).toISOString(),last=new Date(Date.now()+60000).toISOString();
  await dbRun('INSERT INTO app_incidents (reference,user_id,client,area,request_path,request_method,status_code,category,state,first_seen_at,last_seen_at,recovered_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',[legacy,1,'Mac app','Meeting Minutes','/api/minutes','GET',200,'temporary_connection','open',first,last,recovered]);
+ await dbRun('INSERT INTO app_incidents (reference,user_id,client,area,request_path,request_method,status_code,category,state,first_seen_at,last_seen_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',[mislabeled,1,'Web browser','Report Generator','/api/treasury/alerts','GET',0,'network_error','open',first,last]);
  const legacyBefore=await raw(legacy);const response=await fetch(base+'/api/admin/activity');const activity=await response.json();
  const legacyDTO=activity.incidents.find(row=>row.reference===legacy),newDTO=activity.incidents.find(row=>row.reference===newFailure);
  check('Read-only admin history presents legacy recovery evidence truthfully',response.status===200&&legacyDTO.state==='recovered'&&legacyDTO.recoveredAt===recovered&&legacyDTO.firstSeenAt===first&&legacyDTO.lastSeenAt===last&&newDTO.state==='open');
  check('Fresh open incidents take priority over later legacy recovery receipts',activity.incidents.findIndex(row=>row.reference===newFailure)<activity.incidents.findIndex(row=>row.reference===legacy));
  check('Reading normalized legacy history never rewrites its original row',JSON.stringify(await raw(legacy))===JSON.stringify(legacyBefore)&&legacyBefore.state==='open');
+ check('The live activity view corrects old route labels without rewriting evidence',activity.incidents.find(row=>row.reference===mislabeled)?.area==='Treasurer Reports'&&(await raw(mislabeled)).area==='Report Generator');
  await record(legacy,{state:'open'});const healedOnGenuineReceipt=await raw(legacy);
  check('A genuine late receipt honors existing legacy recovery evidence',healedOnGenuineReceipt.state==='recovered'&&healedOnGenuineReceipt.recovered_at===recovered&&JSON.stringify(metadata(healedOnGenuineReceipt))===JSON.stringify(metadata(legacyBefore)));
  console.log(passed+' isolated incident ordering and read-only legacy presentation checks passed.');

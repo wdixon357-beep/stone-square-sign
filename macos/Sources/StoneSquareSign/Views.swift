@@ -1075,14 +1075,18 @@ struct WorkspaceView: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(model.minutesReviewAlerts) { alert in
                 Button {
+                    let context = model.assistantAccountContext
                     selection = .minutes
                     Task {
+                        guard model.assistantAccountContext == context, selection == .minutes else { return }
                         if alert.kind == "preparer_completion" {
                             model.requestedMinutesRecordID = alert.id
                             await model.markMinutesAlertSeen(alert)
                         } else {
                             minutesWorkspace.configure(model)
-                            _ = await minutesWorkspace.openReviewedRecord(id: alert.id)
+                            _ = await minutesWorkspace.openReviewedRecord(id: alert.id) {
+                                model.assistantAccountContext == context && selection == .minutes
+                            }
                         }
                     }
                 } label: {
@@ -1111,16 +1115,19 @@ struct WorkspaceView: View {
             ForEach(model.treasuryAlerts) { alert in
                 HStack(alignment: .top, spacing: 8) {
                     Button {
+                        let context = model.assistantAccountContext
                         selection = .treasury
                         Task {
+                            guard model.assistantAccountContext == context, selection == .treasury else { return }
                             treasuryWorkspace.configure(model)
-                            await treasuryWorkspace.refresh()
-                            if let record = treasuryWorkspace.records.first(where: { $0.id == alert.id && $0.status == "awaiting_preparer" && $0.preparerUserId == nil }) {
-                                treasuryWorkspace.open(record)
-                                await model.dismissTreasuryAlert(alert)
-                            } else {
-                                treasuryWorkspace.message = "This banking information has already been claimed. The report list is current."
-                                await model.refreshTreasuryAlerts()
+                            let outcome = await treasuryWorkspace.openPendingReportFromAlert(id: alert.id) {
+                                model.assistantAccountContext == context && selection == .treasury
+                            }
+                            guard model.assistantAccountContext == context, selection == .treasury else { return }
+                            switch outcome {
+                            case .opened: await model.dismissTreasuryAlert(alert)
+                            case .noLongerPending: await model.refreshTreasuryAlerts()
+                            case .notOpened: break
                             }
                         }
                     } label: {

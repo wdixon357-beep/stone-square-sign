@@ -55,11 +55,52 @@ export class BuildingCalendarWorkspace {
   }
   saveRequestDraft(form){
     const key=this.requestDraftKey();if(!key)return;
-    try{if(!this.hasUnsavedRequest())sessionStorage.removeItem(key);else{const draft=this.collectRequest(form,{rawTimes:true});delete draft.submissionId;draft.clockInput='am-pm';sessionStorage.setItem(key,JSON.stringify(draft));}}catch{}
+    try{
+      if(!this.pendingRequestPayload&&!this.hasUnsavedRequest()){sessionStorage.removeItem(key);return;}
+      const draft=this.collectRequest(form,{rawTimes:true});
+      delete draft.submissionId;
+      draft.clockInput='am-pm';
+      if(this.pendingRequestPayload){
+        const {submissionId,acknowledgeAvailabilityWarning}=this.pendingRequestPayload;
+        draft.pendingSubmission={submissionId,acknowledgeAvailabilityWarning};
+      }
+      sessionStorage.setItem(key,JSON.stringify(draft));
+    }catch{}
   }
   restoreRequestDraft(form){
     const key=this.requestDraftKey();if(!key)return;
-    try{const draft=JSON.parse(sessionStorage.getItem(key)||'null');if(!draft||!Array.isArray(draft.bookings))return;draft.bookings=draft.bookings.slice(0,12);const rows=form.querySelector('#buildingBookingRows');while(rows.children.length>1)rows.lastElementChild.remove();for(let index=1;index<draft.bookings.length;index++)this.addBookingRow();[...rows.children].forEach((row,index)=>{const booking=draft.bookings[index]||{};row.querySelectorAll('[data-booking]').forEach(input=>{const value=String(booking[input.dataset.booking]||'');input.value=input.dataset.booking==='date'||draft.clockInput==='am-pm'?value:formatEasternClock(value)||value;});});form.querySelectorAll('[name="space"]').forEach(input=>{input.checked=Array.isArray(draft.spaces)&&BUILDING_SPACES.includes(input.value)&&draft.spaces.includes(input.value);});this.syncBathroomQuestion(form);const bathroom=form.querySelector(`[name="bathroomAccess"][value="${draft.bathroomAccess===true?'yes':'no'}"]`);if(frontYardOnly(draft.spaces)&&bathroom)bathroom.checked=true;form.querySelector('[name="purpose"]').value=String(draft.purpose||'').slice(0,1000);form.querySelector('[name="phone"]').value=String(draft.phone||'').slice(0,40);form.querySelector('#buildingRequestMessage').textContent='An unfinished building request from this tab has been restored.';}catch{}
+    try{
+      const draft=JSON.parse(sessionStorage.getItem(key)||'null');
+      if(!draft||!Array.isArray(draft.bookings))return;
+      draft.bookings=draft.bookings.slice(0,12);
+      const rows=form.querySelector('#buildingBookingRows');
+      while(rows.children.length>1)rows.lastElementChild.remove();
+      for(let index=1;index<draft.bookings.length;index++)this.addBookingRow();
+      [...rows.children].forEach((row,index)=>{
+        const booking=draft.bookings[index]||{};
+        row.querySelectorAll('[data-booking]').forEach(input=>{
+          const value=String(booking[input.dataset.booking]||'');
+          input.value=input.dataset.booking==='date'||draft.clockInput==='am-pm'?value:formatEasternClock(value)||value;
+        });
+      });
+      form.querySelectorAll('[name="space"]').forEach(input=>{input.checked=Array.isArray(draft.spaces)&&BUILDING_SPACES.includes(input.value)&&draft.spaces.includes(input.value);});
+      this.syncBathroomQuestion(form);
+      const bathroom=form.querySelector(`[name="bathroomAccess"][value="${draft.bathroomAccess===true?'yes':'no'}"]`);
+      if(frontYardOnly(draft.spaces)&&typeof draft.bathroomAccess==='boolean'&&bathroom)bathroom.checked=true;
+      form.querySelector('[name="purpose"]').value=String(draft.purpose||'').slice(0,1000);
+      form.querySelector('[name="phone"]').value=String(draft.phone||'').slice(0,40);
+      const pending=draft.pendingSubmission;
+      const validId=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(pending?.submissionId||'');
+      const payload=this.collectRequest(form);
+      if(validId&&typeof pending.acknowledgeAvailabilityWarning==='boolean'&&!validateBuildingRequest(payload)){
+        this.requestSubmissionId=pending.submissionId;
+        this.pendingRequestPayload={...payload,submissionId:pending.submissionId,acknowledgeAvailabilityWarning:pending.acknowledgeAvailabilityWarning};
+        form.querySelectorAll('input,textarea').forEach(element=>{element.disabled=true;});
+        form.querySelector('#buildingRequestMessage').textContent='The previous submission has not been confirmed. Select Submit building request to check the original request.';
+      }else{
+        form.querySelector('#buildingRequestMessage').textContent='An unfinished building request from this tab has been restored.';
+      }
+    }catch{}
   }
   async building(){
     if(!this.can('building.view')&&!this.can('building.request'))return;
@@ -134,6 +175,8 @@ export class BuildingCalendarWorkspace {
   async submitRequest(form){
     if(this.requestBusy||!this.can('building.request'))return;
     const message=form.querySelector('#buildingRequestMessage');let payload=this.collectRequest(form);const error=validateBuildingRequest(payload);if(error){message.textContent=error;return;}
+    const userId=this.user()?.id, submissionId=payload.submissionId;
+    const currentRequest=()=>this.user()?.id===userId&&this.requestSubmissionId===submissionId;
     const retry=Boolean(this.pendingRequestPayload);
     if(retry){
       const previous={...this.pendingRequestPayload};delete previous.acknowledgeAvailabilityWarning;
@@ -143,17 +186,25 @@ export class BuildingCalendarWorkspace {
     this.requestBusy=true;const controls=[...form.querySelectorAll('input,textarea,button')].map(element=>({element,disabled:element.disabled}));controls.forEach(({element})=>element.disabled=true);
     try{
       if(!retry&&!await this.checkRequestAvailability(form))return;
+      if(!currentRequest())return;
       const warning=this.availabilityWarning?`\n\nAvailability warning: ${this.availabilityWarning} By continuing, you acknowledge that availability is unconfirmed.`:'';
       if(!window.confirm(retry?'Retry the original building request with the same identifier? This checks the earlier submission and does not approve or reserve the property.':`Submit this Lodge building request for ${payload.bookings.length} date${payload.bookings.length===1?'':'s'}? The portal will send request notifications. This is not approval or a confirmed reservation.${warning}`))return;
       if(!retry)payload.acknowledgeAvailabilityWarning=Boolean(this.availabilityWarning);
       this.pendingRequestPayload=structuredClone(payload);
-      const result=await this.api('/api/building/requests',{method:'POST',body:JSON.stringify(payload)});if(!result.ok)throw Error('The request could not be confirmed. Your entries remain here for retry.');
+      this.saveRequestDraft(form);
+      const result=await this.api('/api/building/requests',{method:'POST',body:JSON.stringify(payload)});
+      if(!currentRequest())return;
+      if(!result.ok)throw Error('The request could not be confirmed. Your entries remain here for retry.');
       this.requestFormOpen=false;this.requestSubmissionId=null;this.pendingRequestPayload=null;
       this.clearRequestDraft();
       const refs=result.refs?.length?result.refs:[result.ref];
       form.innerHTML=`<h2>Request submitted for review</h2><p>Reference${refs.length===1?'':'s'}: <strong>${refs.map(escape).join(', ')}</strong></p><p>This is not approval. Wait for written Lodge confirmation.</p><p>${result.wmNotified?'Worshipful Master notification recorded.':'Worshipful Master notification has not been confirmed.'}</p><button type="button" class="secondary" data-building="request-new">New Building Request</button>`;
     }catch(error){
-      if(error.status>=400&&error.status<500)this.pendingRequestPayload=null;
+      if(!currentRequest())return;
+      if(error.status>=400&&error.status<500&&![408,429].includes(error.status)){
+        this.pendingRequestPayload=null;
+        this.saveRequestDraft(form);
+      }
       message.textContent=this.pendingRequestPayload?'The submission could not be confirmed. Your original entries and request identifier are preserved. Select Submit building request to retry the same request.':error.message||'Submission could not be completed. Your entries are preserved.';
     }
     finally{this.requestBusy=false;controls.forEach(({element,disabled})=>{if(element.isConnected)element.disabled=element.matches?.('input,textarea')?Boolean(this.pendingRequestPayload):disabled;});}

@@ -258,6 +258,9 @@ export function mountCorrespondenceRoutes(app, { requireAuth, broadcast }) {
       if (!row) return res.status(404).json({ error: 'Letter draft not found.' });
       if (row.status !== 'draft') return res.status(409).json({ error: 'This letter has already been sent for the Secretary’s signature and cannot be changed.' });
       if (req.user.role !== 'owner' && row.prepared_by_user_id !== req.user.id) return denied(res);
+      if (Object.hasOwn(req.body || {}, 'expectedUpdatedAt') && req.body.expectedUpdatedAt !== row.updated_at) {
+        return res.status(409).json({ error: 'A newer version of the letter was saved. Your edits are still open. Review the saved draft before updating it.' });
+      }
       const fields = data(req.body);
       if (unfilledDemitTemplate(fields)) return res.status(400).json({ error: 'Replace every bracketed demit inquiry prompt with verified information before saving.' });
       if (!validate(fields)) return res.status(400).json({ error: 'Complete the receiving Lodge, recipient, subject, and letter before saving.' });

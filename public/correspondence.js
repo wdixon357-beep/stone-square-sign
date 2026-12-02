@@ -26,6 +26,7 @@ export class CorrespondenceWorkspace {
     this.currentUpdatedAt = null;
     this.currentReturnNote = null;
     this.previewRecordRevision = null;
+    this.editorGeneration = 0;
   }
   bind() {
     if (this.bound) return;
@@ -82,6 +83,7 @@ export class CorrespondenceWorkspace {
   }
   newLetter({ confirmDiscard = true } = {}) {
     if (confirmDiscard && this.dirty && !window.confirm('Discard your unsaved changes and start a new letter?')) return false;
+    this.editorGeneration += 1;
     this.clearPreview();
     this.currentId = null;
     this.currentStatus = 'draft';
@@ -131,7 +133,7 @@ export class CorrespondenceWorkspace {
       if (this.user()?.id !== userId) return;
       this.drafts = response.drafts || [];
       this.renderList();
-      if (!this.currentId && !this.fields().subject) this.newLetter({ confirmDiscard: false });
+      if (!this.currentId && !this.dirty && !this.fields().subject) this.newLetter({ confirmDiscard: false });
     } catch (error) { if (this.user()?.id === userId) message(error.message || 'Letters could not be loaded.', true); }
   }
   renderList() {
@@ -153,6 +155,7 @@ export class CorrespondenceWorkspace {
   }
   async open(draft) {
     if (this.dirty && !window.confirm('Discard your unsaved changes and open this letter?')) return;
+    this.editorGeneration += 1;
     this.clearPreview();
     this.workspaceUserId = this.user()?.id;
     this.currentId = draft.id;
@@ -223,25 +226,41 @@ export class CorrespondenceWorkspace {
     if (!fields.recipientLodge || !fields.recipientName || !fields.subject || !fields.body) {
       message('Complete the receiving Lodge, recipient, subject, and letter.', true); return;
     }
+    const id = this.currentId, userId = this.user()?.id, generation = this.editorGeneration;
+    const currentEditor = () => this.user()?.id === userId && this.editorGeneration === generation;
     const button = $('correspondenceSave'); button.disabled = true; this.busy = true;
     try {
-      const response = await this.api(this.currentId ? `/api/correspondence/${encodeURIComponent(this.currentId)}` : '/api/correspondence', {
-        method: this.currentId ? 'PUT' : 'POST', body: JSON.stringify(fields),
+      const { draft } = await this.api(id ? `/api/correspondence/${encodeURIComponent(id)}` : '/api/correspondence', {
+        method: id ? 'PUT' : 'POST',
+        body: JSON.stringify(id ? { ...fields, expectedUpdatedAt: this.currentUpdatedAt } : fields),
       });
-      this.currentId = response.draft.id;
-      this.currentStatus = response.draft.status;
-      this.currentUpdatedAt = response.draft.updatedAt;
-      this.currentReturnNote = response.draft.returnNote;
-      this.currentSignerUserId = response.draft.assignedToUserId;
-      this.savedSignerUserId = this.currentSignerUserId;
-      this.renderSigners();
-      this.dirty = false;
-      this.renderHandoff(response.draft);
-      message('Draft saved. Review the PDF below. It has not been signed or sent.');
-      await this.load();
-      await this.preview(this.currentId);
-    } catch (error) { message(error.message || 'The draft could not be saved.', true); }
-    finally { button.disabled = false; this.busy = false; }
+      if (!currentEditor()) return;
+      this.dirty = JSON.stringify(this.fields()) !== JSON.stringify(fields);
+      this.currentId = draft.id;
+      this.currentStatus = draft.status;
+      this.currentUpdatedAt = draft.updatedAt;
+      this.currentReturnNote = draft.returnNote;
+      this.savedSignerUserId = draft.assignedToUserId;
+      if (!this.dirty) {
+        this.currentSignerUserId = this.savedSignerUserId;
+        this.renderSigners();
+      }
+      this.renderHandoff(draft);
+      this.drafts = [draft, ...this.drafts.filter(letter => letter.id !== draft.id)];
+      this.renderList();
+      if (this.dirty) {
+        this.clearPreview();
+        message('Earlier edits saved. Save your latest edits before reviewing the PDF.');
+        return;
+      }
+      message('Draft saved. Review the PDF below.');
+      await this.preview(draft.id);
+    } catch (error) {
+      if (currentEditor()) message(error.message || 'The draft could not be saved.', true);
+    } finally {
+      if (currentEditor()) button.disabled = false;
+      this.busy = false;
+    }
   }
   renderHandoff(draft) {
     $('correspondenceHandoff').classList.toggle('hidden', !draft);

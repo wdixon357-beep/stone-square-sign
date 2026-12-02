@@ -275,7 +275,7 @@ final class MinutesWorkspace: ObservableObject {
     @Published var localDraftSaved = false
     @Published var pdf: Data?
     @Published var messageIsWarning = false
-    @Published var message = "" { didSet { messageIsWarning = false } }
+    @Published var message = "" { didSet { messageIsWarning = false; homeAlertMessage = false } }
     @Published var previewMessage = ""
     @Published var busy = false
     @Published var dirty = false
@@ -284,6 +284,8 @@ final class MinutesWorkspace: ObservableObject {
     var token = ""
     private var previewTask: Task<Void, Never>?
     private var revision = 0
+    private var editorSession = UUID()
+    private var homeAlertMessage = false
     private var configuredUserID: Int?
     private var accountEpoch: UInt64 = 0
     private struct AccountContext: Equatable { let userID: Int?; let epoch: UInt64 }
@@ -404,7 +406,7 @@ final class MinutesWorkspace: ObservableObject {
         restoringLocalDraft = false
     }
     func prepareForDisplay() {
-        if selected == nil { message = ""; messageIsWarning = false }
+        if selected == nil && !(homeAlertMessage && (busy || hasMeetingSourceWork)) { message = ""; messageIsWarning = false }
     }
 
     func configure(_ model: AppModel) {
@@ -457,9 +459,16 @@ final class MinutesWorkspace: ObservableObject {
             records = try JSONDecoder().decode(MinutesListPayload.self, from: result).minutes
         } catch { if accountContext == context { message = error.localizedDescription } }
     }
-    func openReviewedRecord(id: String) async -> Bool {
+    func openReviewedRecord(id: String, remainsCurrent: () -> Bool = { true }) async -> Bool {
+        guard remainsCurrent(), !Task.isCancelled, mayOpenReviewedAlert() else { return false }
+        let context = accountContext, editor = editorSession, openedAt = selected?.updatedAt, openedID = selected?.id
+        func sameEditor() -> Bool {
+            remainsCurrent() && !Task.isCancelled && accountContext == context && editorSession == editor
+                && selected?.id == openedID && selected?.updatedAt == openedAt
+        }
         do {
             let loaded = try JSONDecoder().decode(MinutesListPayload.self, from: await request("/api/minutes")).minutes
+            guard sameEditor(), mayOpenReviewedAlert() else { return false }
             records = loaded
             guard let record = loaded.first(where: { $0.id == id }) else {
                 message = "The reviewed minutes could not be found. The alert will remain until the record is available."
@@ -468,9 +477,24 @@ final class MinutesWorkspace: ObservableObject {
             open(record)
             return true
         } catch {
+            guard sameEditor(), mayOpenReviewedAlert() else { return false }
             message = "The reviewed minutes could not be opened. The alert will remain until the record loads successfully."
             return false
         }
+    }
+    private var hasMeetingSourceWork: Bool { !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || fileURL != nil || meetingDetails.hasValues }
+    private func mayOpenReviewedAlert() -> Bool {
+        if busy {
+            message = "Finish the current minutes action, then open this alert again."
+            homeAlertMessage = true
+            return false
+        }
+        if dirty || draft != selected?.draft || hasMeetingSourceWork {
+            message = "Save or discard the minutes work already open, then open this alert again."
+            homeAlertMessage = true
+            return false
+        }
+        return true
     }
     func refreshGenerationStatus() async {
         let context = accountContext
@@ -479,12 +503,13 @@ final class MinutesWorkspace: ObservableObject {
         generationStatus = status
     }
     func open(_ record: MinutesRecord) {
+        editorSession = UUID()
         previewTask?.cancel(); revision += 1
         selected = record; draft = record.draft; pdf = nil; message = ""; messageIsWarning = false; dirty = false
         Task { await refreshGenerationStatus() }
         updatePreview()
     }
-    func close() { previewTask?.cancel(); revision += 1; selected = nil; draft = nil; pdf = nil; dirty = false }
+    func close() { editorSession = UUID(); previewTask?.cancel(); revision += 1; selected = nil; draft = nil; pdf = nil; dirty = false }
     fileprivate func savedSource(for record: MinutesRecord) async throws -> SavedMinutesSource {
         let context = accountContext
         guard selected?.id == record.id else { throw CancellationError() }

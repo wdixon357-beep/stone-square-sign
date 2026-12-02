@@ -101,6 +101,7 @@ struct TreasurySourceFile: Codable, Identifiable { var id: String; var name: Str
 struct TreasurySourcePayload: Codable { var text: String; var files: [TreasurySourceFile] }
 struct TreasuryAccessUser: Codable, Identifiable { var id: Int; var name: String; var role: String; var canPrepare: Bool; var uploadEnabled: Bool }
 struct TreasuryAccessPayload: Codable { var users: [TreasuryAccessUser] }
+enum TreasuryAlertOpenResult { case opened, noLongerPending, notOpened }
 
 @MainActor final class TreasuryWorkspace: ObservableObject {
     @Published var records: [TreasuryRecord] = []; @Published var selected: TreasuryRecord?; @Published var draft: TreasuryDraft?
@@ -137,11 +138,47 @@ struct TreasuryAccessPayload: Codable { var users: [TreasuryAccessUser] }
         } catch { message = error.localizedDescription }
     }
     func refreshGenerationStatus() async { generationStatus = await GenerationStatus.load(using: transport) }
+    func openPendingReportFromAlert(id: String, remainsCurrent: () -> Bool = { true }) async -> TreasuryAlertOpenResult {
+        guard remainsCurrent(), !Task.isCancelled, mayOpenBankingAlert() else { return .notOpened }
+        let editor = editorSession, token = transport.token, baseURL = transport.baseURL, openedRevision = selected?.revision, openedID = selected?.id
+        func sameEditor() -> Bool {
+            remainsCurrent() && !Task.isCancelled && editorSession == editor && transport.token == token && transport.baseURL == baseURL
+                && selected?.id == openedID && selected?.revision == openedRevision
+        }
+        do {
+            let loaded = try JSONDecoder().decode(TreasuryList.self, from: await transport.request("/api/treasury")).reports
+            guard sameEditor(), mayOpenBankingAlert() else { return .notOpened }
+            records = loaded
+            serviceUpdateRequired = false
+            guard let report = loaded.first(where: { $0.id == id && $0.status == "awaiting_preparer" && $0.preparerUserId == nil }) else {
+                message = "These banking records are no longer waiting for a preparer."
+                return .noLongerPending
+            }
+            open(report)
+            message = ""
+            return .opened
+        } catch {
+            guard sameEditor(), mayOpenBankingAlert() else { return .notOpened }
+            message = "Could not open the banking records. The alert is still available. \(error.localizedDescription)"
+            return .notOpened
+        }
+    }
+    private func mayOpenBankingAlert() -> Bool {
+        if busy || saving {
+            message = "Finish the current Treasurer Report action, then open this alert again."
+            return false
+        }
+        if dirty || draft != selected?.draft || !bankingSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !bankingFiles.isEmpty {
+            message = "Save or discard the Treasurer Report work already open, then open this alert again."
+            return false
+        }
+        return true
+    }
     func open(_ report: TreasuryRecord) {
         editorSession = UUID()
         selectedPreparer=report.preparerUserId ?? 0; originalText="";sourceFiles=[]
         Task { await loadSources(report.id); await refreshGenerationStatus() }
-        selected = report; var opened=report.draft;opened.fieldReviews = opened.fieldReviews ?? [:]
+        var opened=report.draft;opened.fieldReviews = opened.fieldReviews ?? [:]
         let accountFields=["openingBalance","statementBalance","bookBalance","receipts","disbursements","transfersIn","transfersOut","depositsInTransit","outstandingChecks"]
         let transactionFields=["date","account","kind","amount","description","reference"]
         let fundFields=["name","account","amount","restriction"], obligationFields=["name","amount","dueDate","note"]
@@ -149,7 +186,11 @@ struct TreasuryAccessPayload: Codable { var users: [TreasuryAccessUser] }
         for index in opened.transactions.indices { for name in transactionFields { addReviewPath(&opened,"transactions.\(index).\(name)") } }
         for index in opened.funds.indices { for name in fundFields { addReviewPath(&opened,"funds.\(index).\(name)") } }
         for index in opened.obligations.indices { for name in obligationFields { addReviewPath(&opened,"obligations.\(index).\(name)") } }
-        draft = opened; dirty = false; pdf = nil; preview()
+        // Missing review statuses count as unresolved both on-screen and when saved.
+        // Keep this normalized editor baseline so opening a clean report is not an unsaved edit.
+        var baseline = report
+        baseline.draft = opened
+        selected = baseline; draft = opened; dirty = false; pdf = nil; preview()
     }
     private func addReviewPath(_ draft: inout TreasuryDraft,_ path:String) { if draft.fieldReviews?[path] == nil { draft.fieldReviews?[path]="unresolved" } }
     func loadSources(_ id: String) async {

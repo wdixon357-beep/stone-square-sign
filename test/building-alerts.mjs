@@ -99,7 +99,11 @@ try {
   await new Promise(resolve=>setTimeout(resolve,20));
   await api('/api/building/alerts',assistant);
   const readsDuringAttempt=portalReads.get(assistant);
-  releaseAttestation();assert.equal((await failedAttestation).status,500);heldAttestation=null;
+  releaseAttestation();
+  const uncertainAttestation=await failedAttestation;
+  assert.equal(uncertainAttestation.status,502);
+  assert.match(uncertainAttestation.data.error,/could not be confirmed.*Refresh Building Requests/);
+  heldAttestation=null;
   await api('/api/building/alerts',assistant);
   assert.equal(portalReads.get(assistant),readsDuringAttempt+1,'Uncertain mutation invalidates concurrent reminders in finally');
   await dbRun('UPDATE users SET permissions_json=? WHERE id=?',[JSON.stringify([]),assistant]);

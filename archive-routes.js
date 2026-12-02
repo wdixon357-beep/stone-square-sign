@@ -38,10 +38,12 @@ export function mountArchiveRoutes(app, { requireAuth }) {
       const row = await dbGet(`SELECT title, rendered_pdf_bytes FROM historical_reports
         WHERE kind = ? AND id = ?`, [req.params.kind, req.params.id]);
       if (!row) return res.status(404).json({ error: 'Historical record not found.' });
-      const safe = `${row.title}.pdf`.replace(/[\r\n"\\/]/g, ' ').trim();
+      const safe = String(row.title).toWellFormed().replace(/[\u0000-\u001f\u007f"\\/]/g, ' ').trim() || 'Historical record';
+      const fallback = safe.replace(/[^\x20-\x7e]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Historical record';
+      const utf8 = encodeURIComponent(safe + '.pdf').replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
       res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `inline; filename="${safe}"`);
+      res.setHeader('Content-Disposition', `inline; filename="${fallback}.pdf"; filename*=UTF-8''${utf8}`);
       res.send(Buffer.from(row.rendered_pdf_bytes));
       await dbRun(`INSERT INTO audit_events (user_id, action, ip_address, user_agent, details_json, created_at)
         VALUES (?, 'historical_report_viewed', ?, ?, ?, ?)`, [req.user.id, req.ip,

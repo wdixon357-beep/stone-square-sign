@@ -62,6 +62,7 @@ try {
     '  */api/health)',
     '    count=0; if [ -f "$MOCK_DIR/count" ]; then count=$(cat "$MOCK_DIR/count"); fi',
     '    count=$((count + 1)); printf "%s" "$count" > "$MOCK_DIR/count"',
+    '    if [ "$MOCK_SUSPENDED" = true ]; then printf "HTTP/2 503\r\nx-render-routing: suspend\r\n" > "$MOCK_DIR/health-headers"; exit 22; fi',
     '    if [ "$count" -le "$MOCK_HEALTH_FAILURES" ]; then exit 22; fi',
     '    printf "%s" "{\\"ok\\":true}" > "$MOCK_DIR/health";;',
     '  */api/ready)',
@@ -74,12 +75,12 @@ try {
   fs.writeFileSync(path.join(fixture, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(path.join(fixture, 'date'), '#!/bin/sh\nprintf "%s\\n" "$MOCK_START_MINUTE"\n', { mode: 0o755 });
   const script = runBody.replaceAll('/tmp/health', path.join(fixture, 'health')).replaceAll('/tmp/ready', path.join(fixture, 'ready'));
-  function rehearse({ schedule = '7 * * * *', event = 'schedule', minute = '24', ready = '200', healthFailures = 0, hookStatus = '202' } = {}) {
+  function rehearse({ schedule = '7 * * * *', event = 'schedule', minute = '24', ready = '200', healthFailures = 0, hookStatus = '202', suspended = false } = {}) {
     const log = path.join(fixture, 'requests');
     for (const file of [log, path.join(fixture, 'count')]) fs.rmSync(file, { force: true });
     const result = spawnSync('bash', ['-e', '-c', script], {
       encoding: 'utf8', timeout: 5000,
-      env: { ...process.env, PATH: fixture + ':' + process.env.PATH, HOOK: 'https://fixture.invalid/restart', MONITOR_SCHEDULE: schedule, MONITOR_EVENT: event, MOCK_LOG: log, MOCK_DIR: fixture, MOCK_START_MINUTE: minute, MOCK_READY_STATUS: ready, MOCK_HEALTH_FAILURES: String(healthFailures), MOCK_HOOK_STATUS: hookStatus },
+      env: { ...process.env, PATH: fixture + ':' + process.env.PATH, HOOK: 'https://fixture.invalid/restart', MONITOR_SCHEDULE: schedule, MONITOR_EVENT: event, MOCK_LOG: log, MOCK_DIR: fixture, MOCK_START_MINUTE: minute, MOCK_READY_STATUS: ready, MOCK_HEALTH_FAILURES: String(healthFailures), MOCK_HOOK_STATUS: hookStatus, MOCK_SUSPENDED: String(suspended) },
     });
     assert.ifError(result.error);
     return { ...result, requests: fs.readFileSync(log, 'utf8').trim().split('\n') };
@@ -101,6 +102,10 @@ try {
   assert.equal(unavailableDatabase.status, 1);
   assert.match(unavailableDatabase.stdout, /required service is unavailable/);
   assert.deepEqual(unavailableDatabase.requests, [healthUrl, readyUrl], 'database failure does not restart the web process');
+  const suspension = rehearse({ suspended: true });
+  assert.equal(suspension.status, 1);
+  assert.match(suspension.stdout, /Render suspended the dashboard.*workspace billing/);
+  assert.deepEqual(suspension.requests, [healthUrl], 'a hosting suspension never calls the restart hook');
   for (const hookStatus of ['200', '201', '202']) {
     const recovered = rehearse({ healthFailures: 3, hookStatus });
     assert.equal(recovered.status, 0, recovered.stderr);

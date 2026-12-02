@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 const client = fs.readFileSync(new URL('../macos/Sources/StoneSquareSign/APIClient.swift', import.meta.url), 'utf8');
 const models = fs.readFileSync(new URL('../macos/Sources/StoneSquareSign/Models.swift', import.meta.url), 'utf8');
 const minutes = fs.readFileSync(new URL('../macos/Sources/StoneSquareSign/MeetingMinutes.swift', import.meta.url), 'utf8');
+const agenda = fs.readFileSync(new URL('../macos/Sources/StoneSquareSign/AgendaCreator.swift', import.meta.url), 'utf8');
 const actualTransport = client.slice(0, client.indexOf('private struct TrackerHandoffResponse:'));
 const actualError = models.slice(models.indexOf('struct APIError:'), models.indexOf('struct VersionResponse:'));
 const preview = minutes.slice(minutes.indexOf('    func updatePreview()'), minutes.indexOf('    func downloadWord()'));
@@ -16,6 +17,9 @@ assert.match(client, /request\.httpMethod\?\.uppercased\(\) == "POST"/, 'Only th
 assert.match(preview, /cancellationPolicy: \.supersededMinutesPreview/, 'Only the debounced minutes preview explicitly opts in');
 assert.match(preview, /!\(error is CancellationError\)/, 'Expected preview cancellation stays out of local error presentation');
 assert.equal((minutes.match(/cancellationPolicy: \.supersededMinutesPreview/g) || []).length, 1, 'Saving, generation, claiming and signing never opt in');
+assert.match(agenda, /\/api\/agendas\/\\\(id\)\/preview[^\n]+cancellationPolicy: \.supersededAgendaPreview/, 'Agenda preview explicitly opts in at its render-only call');
+assert.equal((agenda.match(/cancellationPolicy: \.supersededAgendaPreview/g) || []).length, 1, 'Agenda create, save and delete never opt in');
+assert.match(agenda, /!\(error is CancellationError\)/, 'Agenda does not display expected cancellation as a preview failure');
 assert.equal((client.match(/if expectsCancellation \{ try Task\.checkCancellation\(\) \}/g) || []).length, 2, 'Expected cancellation is checked before transport and after a successful await');
 if (process.platform !== 'darwin') {
   console.log('PASS: bounded native preview cancellation policy; compiled transport checks run on macOS.');
@@ -193,6 +197,32 @@ extension ReliableTransport {
         precondition(PreviewCancellationFixture.reports.count == count + 1 && PreviewCancellationFixture.reports.last?["category"] as? String == "network_error")
         precondition(ReliableTransport.previewFixtureQuarantine() == quarantined)
         print("PASS: business mutation cancellation, wrong-path opt-in and ordinary caller cancellation retain foreground failure and durable audit")
+
+        let agendaPath = "/api/agendas/QA-AGENDA-PREVIEW/preview"
+        center.resetSession(context: context)
+        center.failed(reference: "SS22-PRIOR-AGENDA", path: agendaPath, method: "POST")
+        let agendaNotice = center.notice?.id
+        let agendaBaseline = PreviewCancellationFixture.reports.count
+        let agendaAudit = UserDefaults.standard.data(forKey: key)
+        PreviewCancellationFixture.mode = "hold"
+        let agendaPreview = Task { try await perform(agendaPath, policy: .supersededAgendaPreview) }
+        try await waitForHeld(); agendaPreview.cancel(); await expectCancellation(agendaPreview)
+        precondition(center.notice?.id == agendaNotice && center.notice?.recovered == false)
+        precondition(PreviewCancellationFixture.reports.count == agendaBaseline && UserDefaults.standard.data(forKey: key) == agendaAudit)
+        PreviewCancellationFixture.mode = "timeout"
+        do { _ = try await perform(agendaPath, policy: .supersededAgendaPreview); preconditionFailure("Expected real Agenda preview failure") }
+        catch { precondition(!(error is CancellationError)) }
+        await ReliableTransport.waitForPreviewFixtureDelivery()
+        precondition(PreviewCancellationFixture.reports.count == agendaBaseline + 1 && center.notice?.background == false)
+        PreviewCancellationFixture.mode = "cancel"
+        for (endpoint, method) in [("/api/agendas/QA-AGENDA-PREVIEW", "PUT"), (agendaPath, "GET"), (path, "POST")] {
+            let baseline = PreviewCancellationFixture.reports.count
+            do { _ = try await perform(endpoint, method: method, policy: .supersededAgendaPreview); preconditionFailure("Expected audited mismatched Agenda request") }
+            catch { precondition(!(error is CancellationError)) }
+            await ReliableTransport.waitForPreviewFixtureDelivery()
+            precondition(PreviewCancellationFixture.reports.count == baseline + 1)
+        }
+        print("PASS: Agenda suppresses only superseded POST previews and still audits timeouts, saves and mismatched routes")
     }
 }
 `);

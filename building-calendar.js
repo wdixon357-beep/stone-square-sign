@@ -133,6 +133,7 @@ const showEvent=(r,editable)=>({...JSON.parse(r.event_json),id:r.id,revision:Str
 const audit=(req,action,details)=>dbRun('INSERT INTO audit_events (user_id,action,ip_address,details_json,created_at) VALUES (?,?,?,?,?)',[req.user.id,action,req.ip,JSON.stringify(details),new Date().toISOString()]);
 const PORTAL='https://request.stonesquare22pha.org';
 const PORTAL_ATTESTATION_ORGANIZATION='Zeta Phi Beta Sorority, Incorporated, Gamma Alpha Rho Zeta Chapter';
+const unconfirmedPortalAction=()=>fail(502,'The action could not be confirmed. Refresh Building Requests and check the request before trying again.');
 export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildingEmail=async()=>false,alertCache=createBuildingAlertCache()}){
  const alertKey=req=>JSON.stringify([req.user.id,req.user.role,resolvePermissions(req.user)]);
  let lastObservation=0;
@@ -140,9 +141,17 @@ export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildin
  const mutatePortal=async(...args)=>{alertCache.clear();try{return await remote(...args);}finally{alertCache.clear();}};
  const permit=key=>(req,res,next)=>hasPermission(req.user,key)?next():res.status(403).json({error:'This area or action is not enabled for your account.'});
  const remote=async(path,req,body)=>{
-  const response=await fetcher(PORTAL+path,{method:body?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(18000),headers:{Authorization:`Bearer ${req.authRawToken}`,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
-  let payload;try{payload=await response.json();}catch{throw fail(502,'Building Requests could not be reached. Try again shortly.');}
-  if(!response.ok)throw fail([400,401,403,404,409].includes(response.status)?response.status:502,payload.error||'Building Requests could not be loaded.');
+  const unavailable=()=>body?unconfirmedPortalAction():fail(503,'Building Requests is temporarily unavailable. Try again shortly.');
+  let response,payload;
+  try{
+   response=await fetcher(PORTAL+path,{method:body?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(18000),headers:{Authorization:`Bearer ${req.authRawToken}`,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+   payload=await response.json();
+  }catch{throw unavailable();}
+  if(!response.ok){
+   if([400,401,403,404,409].includes(response.status))throw fail(response.status,(typeof payload?.error==='string'&&payload.error)||'The portal declined the request.');
+   throw unavailable();
+  }
+  if(!payload||typeof payload!=='object'||Array.isArray(payload))throw unavailable();
   return payload;
  };
  const availability=async(from,to)=>{
@@ -173,7 +182,7 @@ export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildin
  const loadRequests=async req=>{
   const observedAt=observationStamp();
   const payload=await remote('/api/reservation?list&dashboard=1',req);
-  if(!Array.isArray(payload.requests)||payload.store===false)throw fail(503,'Building request storage is temporarily unavailable.');
+  if(!Array.isArray(payload.requests)||payload.store===false)throw fail(503,'Building request storage is temporarily unavailable. Try again shortly.');
   return {payload,observedAt};
  };
  let archiveReminderCache;
@@ -294,7 +303,8 @@ export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildin
     return decide('data:image/png;base64,'+Buffer.from(signature.signature_bytes).toString('base64'));
    });
   }else payload=await decide(null);
-  if(payload.request)await syncRequests([payload.request]);
+  if(payload.ok!==true||payload.request?.id!==req.params.id.trim().toUpperCase()||payload.request.status!==decision)throw unconfirmedPortalAction();
+  await syncRequests([payload.request]);
   await audit(req,'building_request_decided',{id:req.params.id,decision});
   const notificationWarnings=[];
   if(payload.request?.agreementStatus==='awaiting_secretary_attestation'&&!payload.request.attestationRoles?.includes('assistant_secretary')){
@@ -311,7 +321,8 @@ export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildin
   const {revision}=req.body||{};if(typeof revision!=='string'||!revision)throw fail(400,'Review the current agreement before attesting.');
   const signature=await dbGet('SELECT signature_bytes FROM profile_signatures WHERE user_id=?',[req.user.id]);if(!signature?.signature_bytes)throw fail(409,'Save your signature profile before attesting.');
   const payload=await mutatePortal('/api/reservation?dashboard=1&attest='+encodeURIComponent(req.params.id),req,{revision,signatureData:'data:image/png;base64,'+Buffer.from(signature.signature_bytes).toString('base64')});
-  if(payload.request)await syncRequests([payload.request]);
+  if(payload.ok!==true||payload.request?.id!==req.params.id.trim().toUpperCase()||payload.request.agreementStatus!=='fully_executed')throw unconfirmedPortalAction();
+  await syncRequests([payload.request]);
   await audit(req,'building_agreement_attested',{id:req.params.id});
   const notificationWarnings=[];
   if(payload.request?.agreementStatus==='fully_executed'){

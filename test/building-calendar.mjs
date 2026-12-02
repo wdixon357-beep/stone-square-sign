@@ -21,7 +21,7 @@ try{
  await dbRun('INSERT INTO profile_signatures (user_id,signature_bytes,signature_type,updated_at) VALUES (?,?,?,?)',[owner,Buffer.from('synthetic-signature'),'drawn',new Date().toISOString()]);
  await dbRun('INSERT INTO profile_signatures (user_id,signature_bytes,signature_type,updated_at) VALUES (?,?,?,?)',[designated,Buffer.from('synthetic-signature'),'drawn',new Date().toISOString()]);
  for(const officer of [secretary,assistant])await dbRun('INSERT INTO profile_signatures (user_id,signature_bytes,signature_type,updated_at) VALUES (?,?,?,?)',[officer,Buffer.from('synthetic-signature'),'drawn',new Date().toISOString()]);
- let sourceMode='ok',portalRejectIdentity=false,portalConflict=false,storeAvailable=true;const remoteCalls=[];
+ let sourceMode='ok',portalMode='ok',portalRejectIdentity=false,portalConflict=false,storeAvailable=true;const remoteCalls=[];
  let busy=[{date:'2026-09-17',start:'19:30',end:'21:00',label:'Stone Square Lodge Stated Meeting',status:'approved'},{date:'2026-09-21',start:'19:00',end:'20:00',label:'Synthetic visiting Chapter',status:'approved'},{date:'2026-09-21',start:'19:00',end:'20:00',label:'Synthetic visiting Chapter',status:'approved'},{date:'2026-09-22',start:'',end:'',label:'Synthetic pending request',status:'pending',ref:'SSL-TEST'},{date:'2026-13-99',label:'Invalid source date',status:'approved'}];
  const requireAuth=async(req,res,next)=>{
   if(req.assistant)return next();
@@ -33,7 +33,11 @@ try{
  const fetcher=async(url,init)=>{
   remoteCalls.push({url,init});assert.equal(new URL(url).origin,'https://request.stonesquare22pha.org');
   if(url.includes('/api/calendar')){if(sourceMode==='fail')throw Error('Synthetic unavailable feed');if(sourceMode==='malformed')return new Response('{}',{status:200});return Response.json({busy,gcalConnected:sourceMode==='ok',warning:sourceMode==='warning'?'Calendar source reports incomplete data.':undefined});}
-  if(url.includes('decide='))return portalRejectIdentity?Response.json({error:'Designated officer only'},{status:403}):portalConflict?Response.json({error:'Request changed'},{status:409}):Response.json({ok:true,request:{id:'SSL-TEST',status:'approved',revision:'next'}});
+  if(portalMode==='timeout')throw new DOMException('Synthetic portal timeout','TimeoutError');
+  if(portalMode==='invalid')return new Response('Upstream non-JSON response');
+  if(portalMode==='unavailable')return Response.json({error:'Synthetic private upstream detail'},{status:500});
+  if(portalMode==='unconfirmed')return Response.json({ok:true,request:{id:'SSL-TEST',status:'pending'}});
+  if(url.includes('decide='))return portalRejectIdentity?Response.json({error:'Designated officer only'},{status:403}):portalConflict?Response.json({error:'Request changed'},{status:409}):Response.json({ok:true,request:{id:'SSL-TEST',status:JSON.parse(init.body).decision,revision:'next'}});
   if(url.includes('attest='))return Response.json({ok:true,request:{id:'SSL-TEST',status:'approved',agreementStatus:'fully_executed'}});
   return Response.json({store:storeAvailable,requests:[{id:'SSL-TEST',organization:'Synthetic organization',revision:'old',status:'pending'}]});
  };
@@ -67,6 +71,24 @@ try{
  check('Website cookie session is forwarded to the building portal as a verified bearer',cookieRead.status===200&&remoteCalls.at(-1).init.headers.Authorization==='Bearer verified-cookie-session');
  await dbRun('UPDATE users SET permissions_json=? WHERE id=?',[JSON.stringify(['building.view']),designated]);check('Designated identity still requires decision capability',(await api('/api/building/requests/SSL-TEST/decision',designated,'POST',{decision:'approved',revision:'old'})).status===403);
  storeAvailable=false;check('Missing reservation storage is not an empty successful queue',(await api('/api/building/requests',owner)).status===503);storeAvailable=true;
+ for(const mode of ['timeout','invalid','unavailable','unconfirmed']){
+  portalMode=mode;
+  const readFailure=await api('/api/building/requests',owner);
+  check('Portal '+mode+' reports a temporary request-list outage',readFailure.status===503&&readFailure.data.error.includes('Try again'));
+  const callsBeforeDecision=remoteCalls.length;
+  const auditBeforeDecision=(await dbAll("SELECT id FROM audit_events WHERE action='building_request_decided'")).length;
+  const decisionFailure=await api('/api/building/requests/SSL-TEST/decision',owner,'POST',{decision:'approved',revision:'old'});
+  check('Portal '+mode+' leaves decision outcome unconfirmed without replay',decisionFailure.status===502
+   &&decisionFailure.data.error.includes('could not be confirmed')&&decisionFailure.data.error.includes('Refresh Building Requests')
+   &&remoteCalls.length===callsBeforeDecision+1
+   &&(await dbAll("SELECT id FROM audit_events WHERE action='building_request_decided'")).length===auditBeforeDecision);
+ }
+ const auditBeforeAttestation=(await dbAll("SELECT id FROM audit_events WHERE action='building_agreement_attested'")).length;
+ const attestationFailure=await api('/api/building/requests/SSL-TEST/attest',secretary,'POST',{revision:'old'});
+ check('A successful HTTP response cannot claim an uncompleted attestation',attestationFailure.status===502
+  &&attestationFailure.data.error.includes('Refresh Building Requests')
+  &&(await dbAll("SELECT id FROM audit_events WHERE action='building_agreement_attested'")).length===auditBeforeAttestation);
+ portalMode='ok';
  for(const method of ['POST','PUT','DELETE'])check('Reader cannot mutate calendar via '+method,(await api('/api/lodge-calendar'+(method==='POST'?'':'/unknown'),reader,method,baseEvent)).status===403);
  check('Impossible dates rejected',!validDate('2026-02-30')&&validDate('2028-02-29'));
  for(const body of [{...baseEvent,startDate:'2026-02-30'},{...baseEvent,endDate:'2026-09-19'},{...baseEvent,startTime:'25:00'},{...baseEvent,endTime:'19:00'},{...baseEvent,startTime:'20:00',endTime:'19:00'},{...baseEvent,category:'building'},{...baseEvent,sourceUrl:'javascript:alert(1)'}])check('Invalid calendar event rejected',(await api('/api/lodge-calendar',manager,'POST',body)).status===400);

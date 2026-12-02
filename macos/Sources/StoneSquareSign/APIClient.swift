@@ -28,7 +28,7 @@ enum ClientError: LocalizedError {
 }
 
 enum ReliabilityPresentation { case foreground, background }
-enum ReliableCancellationPolicy { case reportFailure, supersededMinutesPreview, supersededTreasuryPreview }
+enum ReliableCancellationPolicy { case reportFailure, supersededMinutesPreview, supersededTreasuryPreview, supersededAgendaPreview }
 
 struct ReliabilityNotice: Identifiable {
     let id = UUID()
@@ -88,6 +88,7 @@ final class ReliabilityCenter: ObservableObject {
             if path.hasPrefix("/api/building") { return "Building Requests" }
             if path.hasPrefix("/api/minutes") { return "Meeting Minutes" }
             if path.hasPrefix("/api/treasury") { return "Treasurer Reports" }
+            if path.hasPrefix("/api/agendas") { return "Agenda Creator" }
             if path.hasPrefix("/api/check-orders") { return "Check Orders" }
             return "Dashboard"
         }
@@ -251,6 +252,7 @@ enum ReliableTransport {
         case .reportFailure: return false
         case .supersededMinutesPreview: return endpoint.range(of: #"^/api/minutes/[^/?#]+/preview$"#, options: .regularExpression) != nil
         case .supersededTreasuryPreview: return endpoint.range(of: #"^/api/treasury/[^/?#]+/preview$"#, options: .regularExpression) != nil
+        case .supersededAgendaPreview: return endpoint.range(of: #"^/api/agendas/[^/?#]+/preview$"#, options: .regularExpression) != nil
         }
     }
 

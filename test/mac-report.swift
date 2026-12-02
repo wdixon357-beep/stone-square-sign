@@ -205,6 +205,35 @@ struct MinutesSingleEnvelope: Encodable { let minutes: MinutesRecord; let notifi
         precondition(!missingOpened, "failed minutes load incorrectly reported success")
         print("PASS: native reviewed-minutes alerts clear only after the matching record opens")
         GenerationFixture.statusCode = 200
+        let otherReviewed = MinutesRecord(
+            masterChanges: [], submittedDraft: reviewedDraft, id: "other-reviewed-minutes", draft: reviewedDraft,
+            status: "ready_for_distribution", createdBy: "Test officer", updatedAt: "2026-09-14T00:00:00Z",
+            createdByUserId: 3, preparerRole: "secretary", preparerAttestedAt: "2026-09-13T22:00:00Z",
+            masterAttestedAt: "2026-09-14T00:00:00Z", approvedByLodgeOn: nil, approvalNote: nil
+        )
+        GenerationFixture.response = try JSONEncoder().encode(MinutesEnvelope(minutes: [otherReviewed]))
+        var justTyped = reviewedDraft; justTyped.presiding = "Unsaved local correction"
+        alertWorkspace.draft = justTyped
+        let startBlockedReads = GenerationFixture.requests.filter { $0.path == "/api/minutes" }.count
+        let blockedMinutes = await alertWorkspace.openReviewedRecord(id: otherReviewed.id)
+        precondition(!blockedMinutes && alertWorkspace.draft == justTyped && alertWorkspace.selected?.id == reviewedRecord.id)
+        precondition(GenerationFixture.requests.filter { $0.path == "/api/minutes" }.count == startBlockedReads, "Unsaved work blocks alert before reading the server, even before dirty is updated")
+        alertWorkspace.draft = reviewedDraft
+        GenerationFixture.beforeReply = { request in
+            if request.url?.path == "/api/minutes" { alertWorkspace.draft = justTyped }
+        }
+        let racedMinutes = await alertWorkspace.openReviewedRecord(id: otherReviewed.id)
+        precondition(!racedMinutes && alertWorkspace.draft == justTyped && alertWorkspace.selected?.id == reviewedRecord.id)
+        GenerationFixture.beforeReply = nil
+        alertWorkspace.close(); alertWorkspace.source = "Unsaved new minutes source"
+        let blockedSource = await alertWorkspace.openReviewedRecord(id: otherReviewed.id)
+        alertWorkspace.prepareForDisplay()
+        precondition(!blockedSource && alertWorkspace.source == "Unsaved new minutes source" && alertWorkspace.message.contains("Save or discard"))
+        alertWorkspace.source = ""
+        let refreshedMinutes = await alertWorkspace.openReviewedRecord(id: otherReviewed.id)
+        precondition(refreshedMinutes && alertWorkspace.selected?.id == otherReviewed.id)
+        alertWorkspace.close()
+        print("PASS: native Minutes Home alerts preserve new source, editor changes before and during a read, and the retry path")
         GenerationFixture.requests = []
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -685,6 +714,32 @@ struct MinutesSingleEnvelope: Encodable { let minutes: MinutesRecord; let notifi
         precondition(treasury.draft == treasuryDraft && treasury.selected?.revision == 4)
         print("PASS: late treasury generation cannot replace a newer report revision")
         treasury.close(); GenerationFixture.beforeReply = nil
+        let waitingBank = TreasuryRecord(id: "waiting-bank", status: "awaiting_preparer", revision: 1, createdByUserId: 9, preparerUserId: nil, uploadedBy: "QA Uploader", createdBy: "QA Uploader", preparerRole: "treasurer", draft: treasuryDraft)
+        GenerationFixture.response = try JSONEncoder().encode(["reports": [waitingBank]])
+        treasury.selected = treasuryRecord; treasury.draft = replacement
+        let blockedTreasuryReads = GenerationFixture.requests.filter { $0.path == "/api/treasury" }.count
+        let blockedTreasury = await treasury.openPendingReportFromAlert(id: waitingBank.id)
+        precondition(blockedTreasury == .notOpened && treasury.draft == replacement && treasury.selected?.id == treasuryRecord.id)
+        precondition(GenerationFixture.requests.filter { $0.path == "/api/treasury" }.count == blockedTreasuryReads)
+        treasury.draft = treasuryDraft
+        GenerationFixture.beforeReply = { request in
+            if request.url?.path == "/api/treasury" { treasury.draft = replacement }
+        }
+        let racedTreasury = await treasury.openPendingReportFromAlert(id: waitingBank.id)
+        precondition(racedTreasury == .notOpened && treasury.draft == replacement && treasury.selected?.id == treasuryRecord.id)
+        treasury.draft = treasuryDraft
+        GenerationFixture.beforeReply = { request in
+            if request.url?.path == "/api/treasury" { treasury.selected?.revision = 4 }
+        }
+        let revisedTreasury = await treasury.openPendingReportFromAlert(id: waitingBank.id)
+        precondition(revisedTreasury == .notOpened && treasury.selected?.revision == 4 && treasury.selected?.id == treasuryRecord.id)
+        GenerationFixture.beforeReply = nil
+        let acceptedTreasury = await treasury.openPendingReportFromAlert(id: waitingBank.id)
+        precondition(acceptedTreasury == .opened && treasury.selected?.id == waitingBank.id && !treasury.dirty && treasury.message.isEmpty)
+        let noLongerPending = await treasury.openPendingReportFromAlert(id: "claimed-bank")
+        precondition(noLongerPending == .noLongerPending && treasury.selected?.id == waitingBank.id)
+        treasury.close()
+        print("PASS: native Treasury Home alerts preserve unsaved changes and newer saves, and distinguish a blocked alert from a successfully opened or no-longer-pending alert")
         let agenda = AgendaWorkspace()
         model.startOver(); organizing.close(); treasury.close(); agenda.close()
         precondition(AppUpdater.unfinishedReportWork(report: model, minutes: organizing, treasury: treasury, agenda: agenda, operationInProgress: false) == nil)

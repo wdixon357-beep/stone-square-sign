@@ -5,8 +5,8 @@
 # regular hosted monitoring and leaves headroom in Render's monthly free allowance.
 #
 # A failed process check triggers one restart of the current production release. A healthy
-# process with an unavailable database is reported without redeploying, because restarting
-# the web process cannot repair an upstream database outage.
+# process with an unavailable database is reported without redeploying. A Render
+# suspension is reported directly so the monitor does not try to restart it.
 
 name: Monitor and recover production
 
@@ -40,7 +40,15 @@ jobs:
         run: |
           BASE="https://stone-square-sign.onrender.com"
           check() {
-            curl -fsS --max-time 90 "$BASE/api/health" -o /tmp/health
+            : > /tmp/health-headers
+            if curl -fsS --max-time 90 -D /tmp/health-headers "$BASE/api/health" -o /tmp/health; then
+              return 0
+            fi
+            if grep -Eiq '^x-render-routing:[[:space:]]*suspend[[:space:]]*$' /tmp/health-headers; then
+              echo "::error::Render suspended the dashboard. Check the Render service and workspace billing. A restart cannot clear a suspension."
+              exit 1
+            fi
+            return 1
           }
 
           healthy=false

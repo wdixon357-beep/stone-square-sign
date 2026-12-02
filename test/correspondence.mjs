@@ -78,6 +78,17 @@ try {
   const edited = await api(`/api/correspondence/${id}`, owner.token, 'PUT', { ...letter, subject: 'Dues payment acknowledged' });
   assert.equal(edited.status, 200); assert.equal(edited.data.draft.subject, 'Dues payment acknowledged');
   assert.equal(edited.data.draft.preparedByName, 'William McDuffie');
+  const staleEdit = await api(`/api/correspondence/${id}`, secretary.token, 'PUT', {
+    ...letter, body: 'Unsaved edits from an older tab', expectedUpdatedAt: saved.data.draft.updatedAt,
+  });
+  assert.equal(staleEdit.status, 409);
+  assert.match(staleEdit.data.error, /A newer version/);
+  assert.equal((await api(`/api/correspondence/${id}/draft`, secretary.token)).data.draft.subject, edited.data.draft.subject);
+  const exactEdit = await api(`/api/correspondence/${id}`, secretary.token, 'PUT', {
+    ...letter, subject: edited.data.draft.subject, body: 'The updated draft saved by its preparing officer.', expectedUpdatedAt: edited.data.draft.updatedAt,
+  });
+  assert.equal(exactEdit.status, 200);
+  assert.notEqual(exactEdit.data.draft.updatedAt, edited.data.draft.updatedAt);
   assert.equal((await api('/api/correspondence', owner.token)).data.drafts[0].status, 'draft');
   const wmDraft = await api('/api/correspondence', owner.token, 'POST', { ...letter, subject: 'WM prepared for Secretary signature', signerUserId: secretary.user.id });
   assert.equal(wmDraft.status, 201);
@@ -262,7 +273,7 @@ globalThis.document = {
   getElementById: id => {
     if (!nodes.has(id)) nodes.set(id, {
       focus: () => { focusId = id; }, scrollIntoView() {},
-      textContent: '', classList: { toggle() {} },
+      textContent: '', value: '', disabled: false, classList: { toggle() {}, add() {} },
     });
     return nodes.get(id);
   },
@@ -303,4 +314,69 @@ try {
   assert.equal(focusId, 'correspondenceMessage');
   assert.match(nodes.get(focusId).textContent, /Check date\./);
   assert.equal(apiCalls.length, 2);
+
+  const editor = { id: 99, name: 'Synthetic Master', role: 'owner' };
+  const requests = [], previews = [], resetCalls = [];
+  let respond;
+  const saving = new CorrespondenceWorkspace({ user: () => editor, api: async (path, options) => {
+    if (!options) return path.endsWith('/signers') ? { signers: [] } : { drafts: [] };
+    requests.push({ path, method: options.method, payload: JSON.parse(options.body) });
+    return new Promise(resolve => { respond = resolve; });
+  } });
+  const element = id => document.getElementById(id);
+  const editorFields = { correspondenceMatter:'general', correspondenceLodge:'Example Lodge', correspondenceRecipient:'Example Secretary',
+    correspondenceSubject:'', correspondenceBody:'Body entered before a subject', correspondenceSigner:'', };
+  for (const [field, value] of Object.entries(editorFields)) element(field).value=value;
+  saving.bind=()=>{};
+  saving.renderList=()=>{};
+  saving.renderHandoff=()=>{};
+  saving.clearPreview=()=>{};
+  saving.renderSigners=()=>{element('correspondenceSigner').value=String(saving.currentSignerUserId || '');};
+  saving.preview=async id=>{previews.push(id);};
+  const newLetter=saving.newLetter.bind(saving);
+  saving.newLetter=(...args)=>{resetCalls.push(args);return newLetter(...args);};
+  saving.dirty=true;
+  await saving.load();
+  assert.equal(resetCalls.length,0,'Refreshing a partial, dirty letter with no subject preserves entered fields');
+  assert.equal(element('correspondenceBody').value,'Body entered before a subject');
+
+  saving.currentStatus='draft';
+  element('correspondenceSubject').value='First subject';
+  element('correspondenceSigner').value='10';
+  saving.currentSignerUserId=10;
+  const pendingSave=saving.save();
+  element('correspondenceBody').value='New text typed during save';
+  element('correspondenceSigner').value='11';
+  saving.currentSignerUserId=11;
+  const receipt={ id:'first-draft', status:'draft', assignedToUserId:10, updatedAt:'2026-12-01T17:01:00Z' };
+  respond({draft:receipt});
+  await pendingSave;
+  assert.deepEqual(requests[0],{path:'/api/correspondence',method:'POST',payload:{matter:'general',recipientLodge:'Example Lodge',recipientName:'Example Secretary',subject:'First subject',body:'Body entered before a subject',signerUserId:10}});
+  assert.equal(saving.currentId,'first-draft','The saved identifier is retained so another save updates the same draft');
+  assert.equal(saving.dirty,true,'Edits arriving during the request stay unsaved');
+  assert.equal(saving.savedSignerUserId,10);
+  assert.equal(saving.currentSignerUserId,11);
+  assert.equal(element('correspondenceSigner').value,'11');
+  assert.equal(element('correspondenceBody').value,'New text typed during save');
+  assert.equal(previews.length,0,'An older preview must not replace the review of newer local edits');
+
+  const retry=saving.save();
+  assert.equal(requests[1].method,'PUT');
+  assert.equal(requests[1].payload.expectedUpdatedAt,receipt.updatedAt);
+  assert.equal(requests[1].payload.body,'New text typed during save');
+  assert.equal(requests[1].payload.signerUserId,11);
+  const nextReceipt={ ...receipt, assignedToUserId:11, updatedAt:'2026-12-01T17:02:00Z' };
+  respond({draft:nextReceipt});
+  await retry;
+  assert.equal(saving.dirty,false);
+  assert.deepEqual(previews,['first-draft']);
+
+  const oldEditorSave=saving.save();
+  assert.equal(saving.newLetter({confirmDiscard:false}),true);
+  element('correspondenceBody').value='Text for a separate new letter';
+  respond({draft:{...nextReceipt,updatedAt:'2026-12-01T17:03:00Z'}});
+  await oldEditorSave;
+  assert.equal(saving.currentId,null,'A prior save response cannot replace a newly opened editing context');
+  assert.equal(element('correspondenceBody').value,'Text for a separate new letter');
+  console.log('PASS: partial correspondence survives refresh, in-flight edits and signer choices survive saving, and stale revisions or editor responses cannot replace newer drafts.');
 } finally { delete globalThis.document; }

@@ -101,11 +101,11 @@ private struct AgendaDeletePayload: Encodable { let revision: Int }
         previewTask = Task {
             do {
                 try await Task.sleep(for: .milliseconds(700))
-                let bytes = try await transport.request("/api/agendas/\(id)/preview", method: "POST", body: JSONEncoder().encode(["draft": draft]))
+                let bytes = try await transport.request("/api/agendas/\(id)/preview", method: "POST", body: JSONEncoder().encode(["draft": draft]), cancellationPolicy: .supersededAgendaPreview)
                 guard !Task.isCancelled, expected == generation, selected?.id == id else { return }
                 guard PDFDocument(data: bytes) != nil else { throw ClientError.invalidResponse }
                 pdf = bytes; previewMessage = "Preview matches the current fields."
-            } catch { if !Task.isCancelled && expected == generation { previewMessage = error.localizedDescription } }
+            } catch { if !Task.isCancelled && !(error is CancellationError) && expected == generation { previewMessage = error.localizedDescription } }
         }
     }
 }
