@@ -3,7 +3,7 @@ import multer from 'multer';
 import { dbAll, dbGet, dbRun, withTransaction } from './db.js';
 import { normalizeTreasury, calculateTreasury } from './treasury.js';
 import { hasPermission, resolvePermissions } from './access-control.js';
-import { generateTreasuryDraft } from './treasury-ai.js';
+import { generateTreasuryDraft, recoverTreasuryPostedActivity } from './treasury-ai.js';
 import { readTreasurySources } from './treasury-source.js';
 import { buildTreasuryPdf } from './treasury-pdf.js';
 import { easternDate, treasuryReportingWindow, treasuryWindowForDraft, applyTreasuryMeetingCycle } from './treasury-period.js';
@@ -292,6 +292,17 @@ export function mountTreasuryRoutes(app,{requireAuth,rateLimit,sendEmail,baseUrl
     if(!editable(current,req.user))throw error(409,'This report changed while its source was being organized. Reopen it before continuing.');
     await audit(req,row.id,'source_organized');
     res.json({draft});
+  }));
+  app.post('/api/treasury/:id/recover-transactions',requirePrepare,rateLimit({key:'treasury-recover-transactions',maximum:30,windowMs:60*60*1000}),route(async(req,res)=>{
+    const row=await record(req);
+    if(!editable(row,req.user))throw error(403,'Only the assigned preparing officer can recover activity into an unsigned report.');
+    revision(req,row);
+    const draft=normalizeTreasury(JSON.parse(row.draft_json));
+    if(draft.transactions.length)throw error(409,'This report already has transaction rows. Keep them and review them in Transactions.');
+    const recovered=recoverTreasuryPostedActivity(draft,row.source_text,treasuryWindowForDraft(draft));
+    if(!recovered.transactions.length)throw error(409,'No posted activity could be verified from the saved file for this period. Open Original Banking Records and enter the applicable transactions manually.');
+    res.setHeader('Cache-Control','private, no-store');
+    res.json({draft:recovered,recoveredCount:recovered.transactions.length});
   }));
   app.get('/api/treasury/:id/source',requirePrepare,route(async(req,res)=>{
     const row=await record(req);if(!canReadSource(row,req.user))throw error(403,'Only the uploader, assigned preparing officer or administrator can open these banking records.');const files=await dbAll('SELECT id,name,mime,account_label AS "accountLabel" FROM treasury_sources WHERE report_id=? ORDER BY account_label,name',[row.id]);res.json({text:row.source_text,files});

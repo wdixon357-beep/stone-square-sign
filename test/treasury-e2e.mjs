@@ -26,6 +26,40 @@ try{
  const splitSources=(await api(`/api/treasury/${splitReport.id}/source`,treasurer.token)).data;
  check('Checking and savings files retain their account labels without duplicate storage',splitSources.files.length===2&&splitSources.files.some(file=>file.name==='checking.txt'&&file.accountLabel==='Checking')&&splitSources.files.some(file=>file.name==='savings.txt'&&file.accountLabel==='Savings'));
  await api(`/api/treasury/${splitReport.id}`,treasurer.token,'DELETE');
+ const [year,month,day]=r.draft.periodStart.split('-');
+ const dexstaFixture=[
+   'DEXSTA Federal Credit Union', 'Statement Period', `${month}/${day}/${year} - ${month}/${day}/${year}`,
+   '0000 - NO-INTEREST SHARE DRAFT', 'Balance Forward 100.00',
+   `${month}/${day} ${month}/${day} Deposit ACH Synthetic test payor`, '25.00 125.00',
+   'Ending Balance 125.00', 'Post Eff Transaction Description Amount Balance',
+ ].join('\n');
+ const recoveryForm=new FormData();recoveryForm.set('intent','complete');recoveryForm.set('sourceText',dexstaFixture);
+ const recoveryImport=await api('/api/treasury/generate',treasurer.token,'POST',recoveryForm);
+ check('Wrapped DEXSTA source recovers checking activity during initial organization',recoveryImport.status===201&&recoveryImport.data.report.draft.transactions.some(t=>t.account==='checking'&&t.amount==='25.00'&&t.postedDateConfirmed));
+ const incoming=recoveryImport.data.report;
+ const recoveryId=incoming.id;
+ const currentDraft={...incoming.draft,transactions:[],remarks:'Retain existing officer edits'};
+ for(const account of currentDraft.accounts)account.activityComplete=true;
+ currentDraft.sourceReviewed=true;
+ const legacy=(await api(`/api/treasury/${recoveryId}`,treasurer.token,'PUT',{revision:incoming.revision,draft:currentDraft})).data.report;
+ const retainedRecoverySource=(await api(`/api/treasury/${recoveryId}/source`,treasurer.token)).data.text;
+ const recoveryPath=`/api/treasury/${recoveryId}/recover-transactions`;
+ check('Recovery is denied to another officer and rejects a stale revision',
+   (await api(recoveryPath,secretary.token,'POST',{revision:legacy.revision})).status===404
+   && (await api(recoveryPath,treasurer.token,'POST',{revision:legacy.revision-1})).status===409);
+ const recovered=await api(recoveryPath,treasurer.token,'POST',{revision:legacy.revision});
+ check('Recovery stages exact rows and evidence without replacing recorded balances or confirming review',recovered.status===200&&recovered.data.recoveredCount===1
+   && recovered.data.draft.remarks===currentDraft.remarks&&recovered.data.draft.fieldReviews['transactions.0.amount']==='matched'
+   && recovered.data.draft.accounts.some(a=>a.id==='checking'&&a.activityComplete===false&&a.statementBalance===legacy.draft.accounts.find(a=>a.id==='checking').statementBalance)
+   && recovered.data.draft.accounts.some(a=>a.id==='savings'&&a.activityComplete===true)&&recovered.data.draft.sourceReviewed===false);
+ const unchanged=(await api('/api/treasury',treasurer.token)).data.reports.find(report=>report.id===recoveryId);
+ check('Previewed recovery leaves the saved revision, source and unsigned status untouched',unchanged.revision===legacy.revision&&unchanged.status==='draft'
+   &&!unchanged.preparerAttestedAt&&unchanged.draft.transactions.length===0
+   &&(await api(`/api/treasury/${recoveryId}/source`,treasurer.token)).data.text===retainedRecoverySource);
+ const recoverySave=await api(`/api/treasury/${recoveryId}`,treasurer.token,'PUT',{revision:legacy.revision,draft:recovered.data.draft});
+ check('An officer can save recovered rows and recovery does not duplicate them',recoverySave.status===200&&recoverySave.data.report.draft.transactions.length===1
+   &&(await api(recoveryPath,treasurer.token,'POST',{revision:recoverySave.data.report.revision})).status===409);
+ await api(`/api/treasury/${recoveryId}`,treasurer.token,'DELETE');
  const cycleFixture=structuredClone(completeTreasuryFixture);Object.assign(cycleFixture,{previousMeetingDate:r.draft.previousMeetingDate,periodStart:r.draft.periodStart,periodEnd:r.draft.periodEnd});cycleFixture.transactions.forEach(row=>row.date=r.draft.periodStart);
  check('Unknown confirmations block attestation',(await api(`/api/treasury/${r.id}/preparer-attest`,treasurer.token,'POST',{revision:r.revision})).status===409);
  check('Secretary cannot open or overwrite another preparer draft',(await api(`/api/treasury/${r.id}`,secretary.token,'PUT',{draft:completeTreasuryFixture,revision:r.revision})).status===404);

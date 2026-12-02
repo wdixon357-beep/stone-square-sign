@@ -28,7 +28,7 @@ enum ClientError: LocalizedError {
 }
 
 enum ReliabilityPresentation { case foreground, background }
-enum ReliableCancellationPolicy { case reportFailure, supersededMinutesPreview }
+enum ReliableCancellationPolicy { case reportFailure, supersededMinutesPreview, supersededTreasuryPreview }
 
 struct ReliabilityNotice: Identifiable {
     let id = UUID()
@@ -243,13 +243,15 @@ enum ReliableTransport {
     }
 
     private static func permitsExpectedCancellation(_ policy: ReliableCancellationPolicy, request: URLRequest, path: String) -> Bool {
-        // Only an explicitly superseded, read-only minutes preview may opt out.
+        // Only an explicitly superseded, read-only draft preview may opt out.
         // Mutation requests keep their normal failure and uncertain-outcome audit.
         let endpoint = path.split(separator: "?").first.map(String.init) ?? path
-        return policy == .supersededMinutesPreview
-            && request.httpMethod?.uppercased() == "POST"
-            && request.url?.path == endpoint
-            && endpoint.range(of: #"^/api/minutes/[^/?#]+/preview$"#, options: .regularExpression) != nil
+        guard request.httpMethod?.uppercased() == "POST", request.url?.path == endpoint else { return false }
+        switch policy {
+        case .reportFailure: return false
+        case .supersededMinutesPreview: return endpoint.range(of: #"^/api/minutes/[^/?#]+/preview$"#, options: .regularExpression) != nil
+        case .supersededTreasuryPreview: return endpoint.range(of: #"^/api/treasury/[^/?#]+/preview$"#, options: .regularExpression) != nil
+        }
     }
 
     private static func isExpectedCancellation(_ error: Error) -> Bool {

@@ -116,10 +116,10 @@ assert.match(treasury, /Officer confirmed/, 'web treasurer fields must identify 
 assert.match(treasury, /Officer correction recorded/, 'web treasurer fields must identify officer corrections');
 assert.match(treasury, /Confirm this value/, 'web treasurer fields must offer one-click confirmation for a prefilled value');
 assert.match(treasury, /Confirm all prefilled values/, 'web treasurer reports must offer one-click confirmation for all prefilled values');
-assert.match(treasury, /data-treasury-tab="transactions"/, 'web treasurer reports must provide a dedicated Transactions page');
+assert.match(treasury, /\['transactions','Transactions'\][\s\S]*data-treasury-panel="transactions"/, 'web treasurer reports must provide a dedicated Transactions page');
 assert.match(treasury, /BANK-POSTED HISTORY[\s\S]*uploaded PDF, screenshot, pasted activity or typed notes/, 'the web Transactions page must explain and show organized banking history');
 assert.match(treasury, /record\.status==='awaiting_preparer'.*'details':'transactions'/, 'an unclaimed web handoff must show claim details while a claimed report with transactions opens its history');
-assert.match(treasuryStyles, /\.treasury-editor-tabs[^{]*\{[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/, 'web treasurer tabs must remain bounded at desktop widths');
+assert.match(treasuryStyles, /\.treasury-editor-tabs[^{]*\{[^}]*grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,112px\),1fr\)\)/, 'web treasurer tabs must remain bounded at desktop widths');
 assert.match(treasuryStyles, /@media\(max-width:550px\)[\s\S]*\.treasury-editor-tabs\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/, 'web treasurer tabs must reflow on phones');
 assert.match(treasuryStyles, /\.treasury-transaction-entry \.treasury-grid\{grid-template-columns:minmax\(0,1fr\)\}/, 'transaction fields must use full-width rows instead of clipping values inside nested columns');
 assert.match(treasury, /Claim this prefilled report/, 'the website must state that upload-time organization is already complete');
@@ -130,13 +130,13 @@ assert.match(nativeTreasury, /BANK-POSTED HISTORY[\s\S]*uploaded PDF, screenshot
 assert.doesNotMatch(nativeTreasury, /Claim and organize this report/, 'the Mac app must not claim that organization waits until assignment');
 assert.match(treasury, /data-treasury="review-field"/, 'web treasurer fields must provide a correction control');
 assert.match(treasury, /clearCollectionReviews\(button\.dataset\.collection\).*splice/, 'removing an imported row must clear index-based review badges before rows move');
-assert.match(treasury, /clearCollectionReviews\(kind\).*draft\[kind\]\.push/, 'adding an imported row must rebuild that collection review state safely');
+assert.match(treasury, /draft\[collection\]\.push\(newRows\[collection\]\(\)\)/, 'web treasurer reports must append manual entries after existing reviewed rows');
 assert.match(treasuryStyles, /\.treasury-field-review\.is-confirmed/, 'web treasurer matched values must have a visible confirmation treatment');
 assert.match(treasuryStyles, /\.treasury-field-review\.needs-confirmation/, 'web treasurer prefills awaiting officer confirmation must have a visible treatment');
 assert.match(treasuryStyles, /\.treasury-field-review\.needs-correction/, 'web treasurer unresolved values must have a visible correction treatment');
 for (const collection of ['transactions','funds','obligations']) {
   assert.match(nativeTreasury, new RegExp(`reviewedField\\([^\\n]+"${collection}\\.`), `Mac ${collection} fields must expose matched or correction controls`);
-  assert.match(nativeTreasury, new RegExp(`clearCollectionReviews\\("${collection}"\\)`), `Mac ${collection} row changes must clear index-based review badges`);
+  assert.match(nativeTreasury, new RegExp(`(?:clearCollectionReviews\\("${collection}"\\)|removeReviewRow\\(collection:\\s*"${collection}", index:)`), `Mac ${collection} removals must clear or remap index-based review badges`);
 }
 assert.match(nativeViews + read('../macos/Sources/StoneSquareSign/Treasury.swift'), /Matched to uploaded source[\s\S]*Officer confirmed[\s\S]*Needs information/, 'Mac treasurer fields must carry the same matched, confirmation and missing-information states');
 

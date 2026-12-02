@@ -1,6 +1,7 @@
 import { TREASURY_REPORT_RULES } from './report-rules.js';
 import { organizeTreasury, normalizeTreasury, money, dollars, validDate, emptyAccount } from './treasury.js';
 import { applyTreasuryMeetingCycle } from './treasury-period.js';
+import { extractDexstaPostedTransactions } from './treasury-dexsta.js';
 
 const amountFields = ['openingBalance', 'statementBalance', 'bookBalance', 'receipts', 'disbursements', 'transfersIn', 'transfersOut', 'depositsInTransit', 'outstandingChecks', 'bankHold'];
 const object = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
@@ -18,6 +19,30 @@ export const TREASURY_AI_SCHEMA = object({
 });
 
 const instructions = TREASURY_REPORT_RULES;
+
+export function recoverTreasuryPostedActivity(draft, source, window) {
+  if (!window || draft.transactions.length) return draft;
+  const accounts = new Set(draft.accounts.map(account => account.id));
+  const rows = extractDexstaPostedTransactions(source, window).filter(row => accounts.has(row.transaction.account));
+  if (!rows.length || rows.length > 500) return draft;
+  const extractionNotes = draft.extractionNotes.flatMap(note => {
+    const retained = note.split('\n').filter(line => !/^Source evidence: transactions(?:\[|\.)/.test(line)).join('\n');
+    return retained ? [retained] : [];
+  });
+  extractionNotes.push('Posted activity was recovered from the original DEXSTA statement. Check the recovered rows and reconcile the account totals for this reporting period before signing.');
+  rows.forEach(({transaction, firstLine, lastLine}, index) => {
+    const location = firstLine === lastLine ? `line ${firstLine}` : `lines ${firstLine} through ${lastLine}`;
+    const references = ['date', 'account', 'kind', 'description', 'amount', 'reference'].filter(field => transaction[field])
+      .map(field => `Source evidence: transactions[${index}].${field} → ${location}.`);
+    extractionNotes.push(references.join('\n'));
+  });
+  if (extractionNotes.length > 1000) return draft;
+  const transactions = rows.map(row => row.transaction);
+  const affected = new Set(transactions.map(row => row.account));
+  const fieldReviews = Object.fromEntries(Object.entries(draft.fieldReviews || {}).filter(([path]) => !path.startsWith('transactions.')));
+  return normalizeTreasury({...draft, sourceReviewed:false, accounts:draft.accounts.map(account => affected.has(account.id)
+    ? {...account, activityComplete:false} : account), fieldReviews, transactions, extractionNotes});
+}
 
 export function applyCreditUnionDepositSummary(draft, source) {
   if (!/Deposit Accounts\s+Balance Forward\s+Deposits\s+Withdrawals\s+Ending Balance/i.test(source)
@@ -105,7 +130,8 @@ export async function generateTreasuryDraft(sourceText, { generateStructured, so
   if (!generateStructured) {
     const organized = organizeTreasury(source, { sourceNames, extractionNotes: sourceNotes });
     applyCreditUnionDepositSummary(organized, source);
-    return normalizeTreasury(meetingCycle ? applyTreasuryMeetingCycle(organized, meetingCycle) : organized);
+    const draft = normalizeTreasury(meetingCycle ? applyTreasuryMeetingCycle(organized, meetingCycle) : organized);
+    return recoverTreasuryPostedActivity(draft, source, meetingCycle);
   }
   if (typeof generateStructured !== 'function') throw new TypeError('generateStructured must be a function');
   const cycleInstruction = meetingCycle ? `\nThe application has fixed this report to bank-posted activity from ${meetingCycle.periodStart} through ${meetingCycle.periodEnd}, inclusive. This ending date is the date the report was prepared. Do not include, total, summarize, infer, or use transactions outside that range. Do not use a transaction date, check date, monthly statement period, or pending date to replace the bank-posted date. Extract every identifiable account balance and total stated in the source so the application can prefill it for officer confirmation, even when the source statement period differs from the fixed reporting window. Never invent a figure or calculate one from unsupported material. For every account balance or total, cite the exact source excerpt containing that figure. The application separately marks a figure as source matched only when its evidence includes the applicable fixed boundary date or full fixed range. Leave periodStart, periodEnd and presentedOn null because the application controls the reporting window and the actual presentation date.` : '';
@@ -328,5 +354,6 @@ export async function generateTreasuryDraft(sourceText, { generateStructured, so
   }
   if (note) draft.extractionNotes.push(note);
   applyCreditUnionDepositSummary(draft, source);
-  return normalizeTreasury(meetingCycle ? applyTreasuryMeetingCycle(draft, meetingCycle, { validatedWindowFields:[...validatedWindowFields] }) : draft);
+  const organized = normalizeTreasury(meetingCycle ? applyTreasuryMeetingCycle(draft, meetingCycle, { validatedWindowFields:[...validatedWindowFields] }) : draft);
+  return recoverTreasuryPostedActivity(organized, source, meetingCycle);
 }
