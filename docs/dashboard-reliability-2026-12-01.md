@@ -20,6 +20,7 @@ Recent Activity records included three older rejected minutes-generation results
 ## Open dependencies
 
 - The Building Requests external calendar feed needs a verified replacement from the Secretary's calendar. The live dashboard identifies its fallback. Treat external availability as incomplete until the replacement is tested.
+- An approved building request can still lack a requester-email receipt. The separate decision portal has a manual send action for authorized officers. Automated checks verify the notification workflow without sending to actual recipients.
 - The native Mac changes require a separate signed release. Apple Developer ID signing and notarization were unavailable on the release Mac during this review.
 - Some retained connection incidents have no originating server exception. The observed reads later succeeded. The audit preserved those records and did not assign an unverified cause or manually close them.
 

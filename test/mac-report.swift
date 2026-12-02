@@ -867,7 +867,8 @@ struct MinutesSingleEnvelope: Encodable { let minutes: MinutesRecord; let notifi
         await reportApp.refresh(silent: true)
         precondition(reportApp.user?.permissions == [] && reportApp.user?.canReadDues == false && reportApp.documents.isEmpty)
         print("PASS: periodic account refresh applies changed permissions without another sign-in")
-        precondition(GenerationFixture.requests.allSatisfy { $0.path == "/api/auth/me" || $0.path == "/api/generation/status" || $0.path == "/api/proposals" || $0.path == "/api/minutes" || $0.path == "/api/minutes/handoff" || $0.path == "/api/minutes/generate" || $0.path.hasSuffix("/claim") || $0.path.hasSuffix("/reorganize") || $0.path.hasSuffix("/organize") })
+        let treasuryAlertReads = ["/api/treasury", "/api/treasury/waiting-bank/source", "/api/treasury/preparers"]
+        precondition(GenerationFixture.requests.allSatisfy { $0.path == "/api/auth/me" || $0.path == "/api/generation/status" || $0.path == "/api/proposals" || $0.path == "/api/minutes" || $0.path == "/api/minutes/handoff" || $0.path == "/api/minutes/generate" || $0.path.hasSuffix("/claim") || $0.path.hasSuffix("/reorganize") || $0.path.hasSuffix("/organize") || ($0.method == "GET" && treasuryAlertReads.contains($0.path)) })
         print("PASS: generation and proposal fixtures make no signing or document delivery requests")
         let buildingPayload = Data(#"{"requests":[{"id":"request-1","organization":"Synthetic group","contactName":"QA Contact","contact":"qa@example.invalid","date":"2026-11-01","start":"","end":"","spaces":["Front yard"],"bathroomAccess":true,"description":"Synthetic request","status":"pending","note":"","revision":"r1","requesterNotified":false}],"canDecide":true}"#.utf8)
         let building = BuildingRequestsWorkspace()
