@@ -14,6 +14,8 @@ const submissionSource = buildingSource.slice(buildingSource.indexOf('struct Bui
 const models = fs.readFileSync(new URL('../macos/Sources/StoneSquareSign/Models.swift', import.meta.url), 'utf8');
 const dateFormatting = models.slice(models.indexOf('enum LodgeDateTime'), models.indexOf('struct User:'));
 assert.match(source, /mode == "standing" \|\| mode == "approval"/);
+assert.match(source, /Owner review/);
+assert.doesNotMatch(source, /Your own tap required|own review and tap/);
 assert.match(source, /assistant\?\.enabled == true && request\.status == "pending" && \(request\.mode \?\? capabilities\.first\(where: \{ \$0\.id == request\.actionId \}\)\?\.mode\) == "approval"/);
 const reviewNavigation = viewSource.slice(viewSource.indexOf('private func openAssistantReview'), viewSource.indexOf('private var standardHeader'));
 assert.doesNotMatch(reviewNavigation, /attest\(|sign\(|finalize\(|workflow\(|method: "POST"/);

@@ -3,7 +3,7 @@ import { validateAssistantInstruction } from './assistant-instructions.js';
 import { dbAll, dbGet, dbRun, withTransaction, isUniqueViolation, isDatabaseTransactionActive } from './db.js';
 import { ASSISTANT_CAPABILITIES, assistantCapability, assistantError, digest, stableJson,
   canonicalAssistantPath, resolveAssistantAction, isAssistantControlRoute, assistantRecordState,
-  assertNoAssistantAttestation, assertProposalFeedback, describeAssistantWorkflows,
+  assertNoAssistantAttestation, assertProposalFeedback, describeAssistantWorkflows, validateOrdinaryBuildingDecision,
   nativeAssistantReviewUrl, supportedAssistantSignatures } from './assistant-actions.js';
 export { ASSISTANT_CAPABILITIES, resolveAssistantAction, isAssistantControlRoute } from './assistant-actions.js';
 
@@ -84,7 +84,7 @@ export async function createAssistantService({ ownerUserId, name = 'Muse Assista
   }
   if (!Array.isArray(permissions) || permissions.some(id => {
     const item = assistantCapability(id); return !item || !['standing','approval'].includes(item.mode);
-  })) throw assistantError(400, 'Only listed preparation and approval actions can be granted. Personal actions stay with you.');
+  })) throw assistantError(400, 'Only listed preparation and approval actions can be granted to the connector. Personal actions use their existing owner workflows.');
   const cleanedName = text(name, 80);
   if (!cleanedName) throw assistantError(400, 'Enter an assistant name.');
   const time = now(), expiry = plus(time, expiresInDays * 86400000), grants = [...new Set(permissions)].sort();
@@ -150,7 +150,7 @@ function checkActionGrant(row, action, { personalRequest = false } = {}) {
   if (action.mode === 'unavailable') throw assistantError(403, action.description);
   if (action.mode === 'personal') {
     if (personalRequest) return;
-    throw assistantError(403, 'This action requires your own review and tap in the website or Mac app.');
+    throw assistantError(403, 'The Muse service credential cannot perform this personal action. Open its owner review. Required owner confirmation cannot be completed by this credential.');
   }
   if (!hasGrant(row,action)) throw assistantError(403, 'This action has not been granted to Muse Assistant.');
 }
@@ -182,6 +182,11 @@ const requestFingerprint = (row, action, payload, record) => digest(stableJson({
   policyVersion:row.policy_version,actionId:action.id,method:action.method,path:action.path,payload,record }));
 async function checkBodyClaims(action,body,ownerId) {
   if (action.id==='owner.proposals-feedback') assertProposalFeedback(body);
+  if (action.id==='building.decide-ordinary') {
+    validateOrdinaryBuildingDecision(body);
+    const current = await assistantRecordState(action,ownerId);
+    if (body.revision !== current.revision) throw assistantError(409,'This Building Request changed. Reopen its current review.');
+  }
   const kind=action.recordTable==='meeting_minutes'?'minutes':action.recordTable==='treasury_reports'?'treasury':null;
   const record=kind ? await assistantRecordState(action,ownerId) : null;
   const existingDraft=parse(record?.draft_json);
@@ -215,7 +220,10 @@ export async function createAssistantRequest(assistant, input) {
   if (!ownKeys(input,['actionId','method','path','body','requestKey','title','files'])) throw assistantError(400, 'Unsupported assistant request fields.');
   const action = resolveAssistantAction(input.method,input.path), body = parse(boundedJson(input.body ?? {})), files = validateFiles(input.files);
   if (action.id !== input.actionId) throw assistantError(400, 'The selected action does not match its exact method and path.');
+  if (action.id==='building.decide-ordinary' && files.length) throw assistantError(400,'This decision does not accept files.');
   checkActionGrant(row,action,{ personalRequest:true });
+  if (action.id==='building.decide-ordinary' && !row.command_execution)
+    throw assistantError(403,'This Building decision needs enabled command delegation. Open the existing owner decision screen.');
   // A personal proposal describes the document, not a pre-filled signature or
   // consent. The human supplies the actual consent in the existing workflow.
   await checkBodyClaims(action,body,row.owner_user_id);
@@ -267,7 +275,8 @@ export async function decideAssistantRequest(ownerId, id, input) {
     }
     const action = resolveAssistantAction(request.method,request.path);
     if (input.decision === 'approve') {
-      if (action.mode === 'personal') throw assistantError(403, 'Open the record and complete your own review and tap. An approval cannot delegate this action.');
+      if (action.mode === 'personal') throw assistantError(403, 'A generic approval cannot execute this personal action. Use its supported exact-document signature workflow or return its owner review for the required confirmation.');
+      if (action.id === 'building.decide-ordinary') throw assistantError(403,'Relay the specific owner instruction for this Building decision, or use the existing owner decision screen.');
       checkActionGrant(row,action);
       if (request.policy_version !== row.policy_version || request.record_fingerprint !== await recordFingerprint(action,row)) throw assistantError(409, 'The record or access settings changed. Request a fresh review.');
     }
@@ -364,6 +373,8 @@ export async function authorizeAssistantRequest(req) {
     const freshRow = validService(await dbGet('SELECT * FROM assistant_services WHERE id=? FOR UPDATE',[row.id]));
     checkActionGrant(freshRow,action);
     const authorization = checkInstructionAuthority(request,freshRow);
+    if (action.id === 'building.decide-ordinary' && authorization?.source !== 'owner_delegation')
+      throw assistantError(403,'This Building decision requires an exact delegated owner instruction.');
     if (freshRow.token_version !== row.token_version || request.policy_version !== freshRow.policy_version
       || request.payload_hash !== payload || request.action_id !== action.id || request.method !== method || request.path !== path) {
       throw assistantError(409, 'The approved payload, files or access settings do not match.');
@@ -594,7 +605,7 @@ export async function observeHumanAssistantCompletion(req, { statusCode, respons
 }
 
 export function requireHumanOwner(req,res,next) {
-  if (req.assistant || req.user?.role !== 'owner' || req.user?.access_revoked_at) return res.status(403).json({error:'Your own Worshipful Master session is required.'});
+  if (req.assistant || req.user?.role !== 'owner' || req.user?.access_revoked_at) return res.status(403).json({error:'An authenticated Worshipful Master owner session is required. The Muse service credential cannot use this endpoint.'});
   next();
 }
 const route = handler => async(req,res,next) => { try { res.setHeader('Cache-Control','private, no-store');res.setHeader('Pragma','no-cache');await handler(req,res); } catch(error) { next(error); } };
@@ -623,11 +634,11 @@ export function mountAssistantRoutes(app,{requireAuth,requireOwner}) {
     const row = await currentAssistant(req.assistant);
     const assistant = safeService(row);
     res.json({assistant,capabilities:ASSISTANT_CAPABILITIES.filter(action=>hasGrant(row,action)||action.mode==='personal'),
-      workflows:describeAssistantWorkflows(assistant),
+      workflows:describeAssistantWorkflows({...assistant,ownerRole:req.user.role}),
       externalWorkflows:[
-        { name:'Candidate Tracker', access:'separate_identity_required', detail:'The Tracker needs to accept a scoped assistant identity. Use the authenticated Dashboard client for personal access.' },
+        { name:'Candidate Tracker', access:'separate_identity_required', detail:'The connector has no direct Tracker identity. On an explicit owner instruction, use the authenticated Dashboard handoff, verify the current Tracker owner account, and perform the authorized work in that interface.' },
         { name:'Grand View', access:'external_sign_in', detail:'Grand View manages its own access. The Dashboard does not have a direct Muse connection for it.' },
-        { name:'Report Generator completion', access:'owner_native_review', detail:'Muse can import and organize report material. Final report preview and delivery use the separate Report Generator with personal access.' },
+        { name:'Report Generator completion', access:'owner_native_review', detail:'Muse can import and organize report material. Final preview, applicable signature and delivery use the authenticated owner Report Generator workflow with its required owner review.' },
         { name:'Email', access:'spark', detail:'Use Spark for email review, drafting and explicitly authorized sending. Lodge action receipts and evidence of email delivery are separate.' },
       ],
       instructions:{requests:'/api/assistant/requests',mcp:'/api/assistant/mcp',approvalHeader:'X-Assistant-Request-Id',idempotencyHeader:'Idempotency-Key',
@@ -637,8 +648,9 @@ export function mountAssistantRoutes(app,{requireAuth,requireOwner}) {
           : 'Granted changes require the owner approval queue. Only the owner can enable execution of instructions through Muse.',
         instructionEndpoint:'/api/assistant/requests/:id/instruction',commandTools:['request_action','authorize_instruction','execute','requests'],
         personalActions:row.signature_execution
-          ? 'Supported signatures can use sign_instruction under saved delegation. First use request_signature to freeze the exact document, then relay the specific instruction. For other personal actions, prepare an exact request and show nativeReviewUrl to open authenticated owner review in the Mac app. Read the authoritative receipt after any action.'
-          : 'Use request_signature to prepare an exact supported signature for owner confirmation. For other personal actions, prepare an exact request. The nativeReviewUrl opens review in the signed-in Mac app. Opening a link never authorizes an action. Read the authoritative receipt after completion.',
+          ? 'Supported signatures can use sign_instruction under saved delegation. First use request_signature to freeze the exact document, then relay the specific instruction. For actions requiring owner review, open the exact record for the owner to complete the required decision or confirmation. Read the authoritative receipt after any action.'
+          : 'Use request_signature to prepare an exact supported signature for owner confirmation. The owner must complete the confirmation. Other owner reviews retain their own required steps. Opening a link never authorizes an action. Read the authoritative receipt after completion.',
+        ownerInterfaceActions:'Follow each operation\'s executionRoute and ownerInterfaceRoute. Routes owner_approval, owner_signature_confirmation and owner_native_review require the owner step shown. When the route is owner_interface_on_instruction, use the already authenticated owner Dashboard browser or native interface only when the owner\'s explicit instruction covers that exact interface action. A connector grant or route descriptor is not that instruction. An existing explicit instruction for the exact owner action covers its declared owner-interface route; do not ask the owner to repeat it merely because that route is required. A connector denial, missing grant or revocation never authorizes an automatic identity switch or browser fallback. Preserve policy-off approval and confirmation requirements. Verify the signed-in owner account, current record, revision, exact action and effects before acting. Stop for missing facts, unresolved attestations, another officer\'s signature or unavailable authentication. Credentials, passkeys, one-time codes and new terms remain owner-controlled; never extract or copy owner credentials or reusable signature images into the connector. Preserve ordinary authorization and all business handlers. Verify the saved business record and audit after completion; an interface action is not a connector receipt. A route descriptor or owner-session audit does not prove a current browser login, an instruction, physical presence or personal review. Never retry an uncertain business outcome automatically.',
         signatureRequests:'/api/assistant/signature-requests',signatureInstructionEndpoint:'/api/assistant/signature-requests/:id/instruction',
         signatureTools:['request_signature','sign_instruction','signature_status'],supportedSignatureActions:supportedAssistantSignatures,unsupportedSignatureActions:['owner.proposals-decide','building.decide','owner.report-signature'],automaticRetryAllowed:false}});
   }));

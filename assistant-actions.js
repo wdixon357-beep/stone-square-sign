@@ -7,16 +7,17 @@ export const assistantError = (statusCode, message) => Object.assign(new Error(m
 export const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const capability = (id, label, group, mode, description, effects = []) => ({ id, label, group, mode, description, effects });
 export const ASSISTANT_CAPABILITIES = Object.freeze([
-  capability('building.request','Prepare building requests','Building','personal','Prepare the request for your own review and submission. The existing portal requires a human session.', ['Your own submission creates the request and may notify officers.']),
+  capability('building.request','Prepare building requests','Building','personal','Use the authenticated owner interface on an explicit instruction to submit the exact request. The service connector cannot submit it.', ['Submission creates the request and may notify officers.']),
   capability('building.view','Review building requests','Building','standing','View request details without retrieving reusable signature images.'),
-  capability('building.decide','Approve or decline building requests','Building','personal','Open the current request for your decision. Approval applies your saved signature.', ['May apply your saved signature and notify the requester.']),
+  capability('building.decide','Approve or decline building requests','Building','personal','Open the exact current request in the authenticated owner interface for the required decision. Approval uses the saved signature; a building agreement may also require a separate Secretary attestation.', ['Records the decision and may notify the requester. Approval uses your saved signature.']),
+  capability('building.decide-ordinary','Decide requests that do not require a new agreement signature','Building','approval','Approve or decline one exact pending Building Request with no agreement on a specific owner instruction. Agreements and owner-only records use the existing owner workflow.', ['Saves the decision and can notify the requester and officers. Does not sign a document.']),
   capability('calendar.view','View Lodge Calendar','Calendar','standing','Read the existing calendar.'),
   capability('calendar.manage','Manage Lodge Calendar','Calendar','approval','Propose exact event additions, changes or removals.'),
   capability('reports.create','Prepare reports','Reports','approval','Organize supplied material under existing source and spending limits. Signed report access stays personal.', ['Existing generation charges may apply; no budget increase or automatic retry.']),
   capability('minutes.view','View meeting minutes','Minutes','standing','Read current minutes and historical records through the assistant read projection.'),
   capability('minutes.prepare','Prepare and edit minutes','Minutes','approval','Prepare exact draft changes, preserving source, preparer ownership and confirmations.', ['Generation may use the existing allowance. Does not attest or sign.']),
   capability('treasury.view','View treasurer reports','Treasury','standing','Read reports and their current state.'),
-  capability('treasury.prepare','Prepare treasurer reports','Treasury','approval','Propose exact draft work subject to assignment, period and financial checks. Correcting a source-matched financial value and making personal review confirmations require your own action.', ['Does not attest, sign or alter existing signed reports.']),
+  capability('treasury.prepare','Prepare treasurer reports','Treasury','approval','Propose exact draft work subject to assignment, period and financial checks. Preview recovered transactions from the saved banking source without saving or attesting. Required personal review facts stay with the assigned preparer.', ['Does not attest, sign or alter existing signed reports.']),
   capability('treasury.upload','Provide banking records','Treasury','approval','Provide exact files for an approved operation under the existing upload permission.', ['Existing generation charges may apply.']),
   capability('dues.self','View your dues','Dues','standing','Read the owner account’s current dues.'),
   capability('dues.ledger','View dues ledger','Dues','standing','Read the Lodge ledger and exports.'),
@@ -24,12 +25,12 @@ export const ASSISTANT_CAPABILITIES = Object.freeze([
   capability('suggestions.create','Prepare confidential suggestions','Members','approval','Propose an exact confidential submission.'),
   capability('documents.status','View dispensations','Dispensations','standing','Read assigned or owner-visible documents, statuses and retained PDFs.'),
   capability('owner.dispensation-packet','Review dispensation delivery records','Dispensations','standing','Read the owner-only packet status and supporting PDF. Sending remains a separate Spark workflow.'),
-  capability('documents.sign','Sign assigned dispensations','Dispensations','personal','Open the complete document for your own signature.', ['Applies your saved signature; existing completion and notice rules apply.']),
-  capability('candidates.view','View Candidate Tracker','Candidates','personal','Open Candidate Tracker with your signed-in Dashboard client. Tracker data requires a separate identity for direct Muse access.'),
-  capability('candidates.edit','Edit Candidate Tracker','Candidates','unavailable','External tracker changes are not exposed through this service identity.'),
+  capability('documents.sign','Sign assigned dispensations','Dispensations','personal','Use the exact-document signature workflow or the authenticated owner interface on an explicit signing instruction.', ['Applies your saved signature; existing completion and notice rules apply.']),
+  capability('candidates.view','View Candidate Tracker','Candidates','personal','Use the signed-in Dashboard handoff on an explicit instruction, then verify the current Tracker owner account. The connector has no direct Tracker identity.'),
+  capability('candidates.edit','Edit Candidate Tracker','Candidates','unavailable','Use the authenticated owner Tracker interface on an explicit instruction. External tracker changes are not exposed through this service identity.'),
   capability('proposals.create','Submit personal dispensation proposals','Dispensations','unavailable','Proposal preparation is assigned to Wardens. Owner review is listed separately.'),
-  capability('signature.manage','Manage your signature','Personal','personal','Signature images and signature changes require your own action.'),
-  capability('settings.manage','Manage your settings','Personal','personal','Session, sign-in and personal security changes require your own action.'),
+  capability('signature.manage','Manage your signature','Personal','personal','Use the authenticated owner interface for an explicitly instructed signature change. Credentials and reusable signature images must not be copied into the connector.'),
+  capability('settings.manage','Manage your settings','Personal','personal','Use the authenticated owner interface for an explicitly instructed settings change. Sign-in, passkeys, one-time codes and new terms remain owner-controlled.'),
   capability('owner.profile','Read owner workspace identity','Administration','standing','Read your current name, office and workspace permissions.'),
   capability('owner.officers','Review officer access','Administration','standing','Read officer, invitation and permission metadata.'),
   capability('owner.access','Change officer access','Administration','approval','Propose exact office, permission, invitation or revocation changes.', ['May grant or remove access, or send an invitation.']),
@@ -43,21 +44,21 @@ export const ASSISTANT_CAPABILITIES = Object.freeze([
   capability('owner.correspondence-sign','Sign correspondence','Correspondence','unavailable','Correspondence signing belongs to the assigned Secretary or Assistant Secretary, not the owner.'),
   capability('owner.documents','Prepare dispensations','Dispensations','approval','Prepare ordinary document uploads or open an existing pending assignment to both Secretaries with POST /api/documents/:id/offer-to-both. New dispensations must use owner.dispensation-sign at POST /api/dispensations, not a generic PDF upload.', ['May create documents or send existing workflow notices.']),
   capability('owner.dispensation-sign','Create and sign a dispensation','Dispensations','personal','Create an official dispensation using request_signature with POST /api/dispensations. Both Secretaries are assigned automatically; the first signer completes it using his own saved name and mailing address. Follow the current signature delegation settings.', ['Applies your saved signature, creates the document and sends Secretary notices.']),
-  capability('owner.record-approval','Record an approval assertion','Dispensations','personal','You record and confirm the actual approval evidence yourself.'),
+  capability('owner.record-approval','Record an approval assertion','Dispensations','personal','Record the actual approval evidence through the authenticated owner interface on an explicit instruction. A discussion or proposal is not approval.'),
   capability('owner.proposals-view','Review Warden proposals','Dispensations','standing','Read all submitted proposals.'),
   capability('owner.proposals-feedback','Return or decline Warden proposals','Dispensations','approval','Send one specific Warden proposal back for changes or decline it under exact authorization.', ['Records your decision. Email follow-through uses Spark.']),
-  capability('owner.proposals-decide','Decide Warden proposals','Dispensations','personal','Review the exact proposal yourself. Approval creates the document with your saved signature.', ['Approval applies your saved signature, creates a document and notifies officers.']),
+  capability('owner.proposals-decide','Decide Warden proposals','Dispensations','personal','Use the authenticated owner interface on an explicit decision instruction for the exact current proposal. Approval creates the document with your saved signature.', ['Approval applies your saved signature, creates a document and notifies officers.']),
   capability('owner.minutes-preparer','Attest as actual minutes preparer','Minutes','personal','Only your own draft can reach your preparer attestation.', ['Confirms preparer facts and applies your signature.']),
-  capability('owner.minutes-master','Attest as Worshipful Master','Minutes','personal','Open submitted minutes, review current corrections and tap to attest.', ['Applies your signature, files the signed PDF and publishes internal availability.']),
-  capability('owner.minutes-lodge-approval','Record Lodge approval of minutes','Minutes','personal','You confirm the actual Lodge approval date and evidence.'),
+  capability('owner.minutes-master','Attest as Worshipful Master','Minutes','personal','Use the exact-document signature workflow or authenticated owner interface for an explicit instruction on the current submitted minutes and corrections.', ['Applies your signature, files the signed PDF and publishes internal availability.']),
+  capability('owner.minutes-lodge-approval','Record Lodge approval of minutes','Minutes','personal','Record the actual Lodge approval date and evidence through the authenticated owner interface on an explicit instruction.'),
   capability('owner.minutes-workflow','Manage minutes workflow','Minutes','approval','Propose exact distribution markers, reopening or controlled deletion.'),
   capability('owner.treasury-attest','Attest to your treasurer report','Treasury','personal','Only the actual assigned preparer can attest.', ['Applies your signature and finalizes the report.']),
   capability('owner.treasury-access','Manage treasury assignments and access','Treasury','approval','Propose exact access changes under existing rules.'),
   capability('owner.treasury-workflow','Manage treasurer report workflow','Treasury','approval','Propose exact distribution markers or controlled draft deletion.'),
-  capability('owner.building-file','File a completed building agreement','Building','personal','You inspect and file the current fully executed agreement.'),
+  capability('owner.building-file','File a completed building agreement','Building','personal','Use the authenticated owner interface on an explicit instruction to file the exact current fully executed agreement.'),
   capability('owner.building-attest','Secretary building attestation','Building','unavailable','This attestation belongs to the Secretary or Assistant Secretary.'),
-  capability('owner.building-agreement','Review captured building signatures','Building','personal','The captured agreement contains reusable signature images and opens only in your own session.'),
-  capability('owner.report-signature','Use owner signature in Report Generator','Reports','personal','Signature images, signed handoffs and final report delivery require your own action.'),
+  capability('owner.building-agreement','Review captured building signatures','Building','personal','Review the captured agreement in the authenticated owner interface on an explicit instruction. Do not extract its reusable signature images into the connector.'),
+  capability('owner.report-signature','Use owner signature in Report Generator','Reports','personal','Use the authenticated owner Report Generator interface on an explicit instruction for the exact report and delivery effects. The connector cannot perform this workflow.'),
   capability('owner.received-reports','Review received officer reports','Reports','standing','Read existing submitted reports without fabricating a new submission.'),
 ]);
 const byId = new Map(ASSISTANT_CAPABILITIES.map(item => [item.id, item]));
@@ -120,6 +121,7 @@ route('GET','/api/building/requests/:id/review','building.view',null,'building')
 route('GET','/api/building/alerts','building.view',null,'building');
 route('POST','/api/building/requests','building.request',null,'building');
 route('POST','/api/building/requests/:id/decision','building.decide','building','building');
+route('POST','/api/building/requests/:id/delegated-decision','building.decide-ordinary','building','building');
 route('POST','/api/building/requests/:id/attest','owner.building-attest','building','building');
 route('POST','/api/building/requests/:id/file-completed','owner.building-file','building','building');
 route('GET','/api/building/requests/:id/agreement','owner.building-agreement','building','building');
@@ -150,6 +152,9 @@ route('POST','/api/treasury/alerts/:id/dismiss','owner.treasury-workflow','treas
 route('POST','/api/treasury/drafts','treasury.prepare',null,'treasury');
 route('POST','/api/treasury/generate','treasury.upload',null,'treasury');
 for (const p of ['assign','organize']) route('POST',`/api/treasury/:id/${p}`,'treasury.prepare','treasury_reports','treasury');
+// This recalculates a preview from retained banking source without saving or
+// attesting. The handler still checks assignment, draft status and revision.
+route('POST','/api/treasury/:id/recover-transactions','treasury.prepare','treasury_reports','treasury','standing');
 route('PUT','/api/treasury/:id','treasury.prepare','treasury_reports','treasury');
 route('GET','/api/treasury/:id/pdf','treasury.view','treasury_reports','treasury');
 route('GET','/api/treasury/:id/source','treasury.prepare','treasury_reports','treasury','standing');
@@ -224,23 +229,47 @@ export function assertProposalFeedback(body) {
   }
 }
 
-export function describeAssistantWorkflows({ permissions = [], enabled = false, commandExecution = false, signatureExecution = false } = {}) {
+const otherOfficeActions = new Set(['proposals.create','owner.correspondence-sign','owner.building-attest']);
+
+// These descriptors explain the existing owner interface. They neither grant
+// service access nor attest that a browser is signed in or an instruction exists.
+export function describeAssistantWorkflows({ permissions = [], enabled = false, commandExecution = false, signatureExecution = false,
+  ownerRole = null, revokedAt = null, expiresAt, hasToken } = {}) {
   const granted = new Set(permissions);
+  const connectionCurrent = enabled && !revokedAt && hasToken !== false
+    && (expiresAt === undefined || (Number.isFinite(Date.parse(expiresAt)) && Date.parse(expiresAt) > Date.now()));
   return ASSISTANT_CAPABILITIES.map(action => ({
     ...action,
-    granted: enabled && granted.has(action.id),
+    granted: connectionCurrent && granted.has(action.id),
     operations: routes.filter(route => route.id === action.id).map(route => {
       const mode = route.mode || action.mode;
       const signatureOperation = mode === 'personal' && supportedAssistantSignatures.includes(action.id);
-      const access = !enabled ? 'connection_required'
+      const access = !connectionCurrent ? 'connection_required'
         : mode === 'unavailable' ? 'unavailable'
         : mode === 'personal' ? (signatureOperation
           ? signatureExecution ? 'exact_signature_instruction' : 'owner_signature_confirmation'
           : 'owner_native_review')
         : !granted.has(action.id) ? 'grant_required'
         : mode === 'standing' ? 'direct'
+        : action.id==='building.decide-ordinary' && !commandExecution ? 'owner_native_review'
         : commandExecution ? 'exact_instruction' : 'owner_approval';
-      return { method:route.method, path:route.template, mode, access, section:route.section };
+      const ownerAuthority = ownerRole === 'owner' && !otherOfficeActions.has(action.id);
+      const confirmation = ['owner_approval','owner_signature_confirmation','owner_native_review'].includes(access);
+      const ownerInterfaceRoute = ownerAuthority && connectionCurrent && access !== 'grant_required' ? {
+        access:confirmation ? access : 'owner_interface_on_instruction',
+        surface:action.id.startsWith('candidates.') ? 'candidate_tracker' : 'dashboard',
+        section:route.section || (action.id === 'candidates.edit' ? 'candidateTracker' : null),
+        sessionVerification:'required_at_execution',
+        authorization:confirmation ? 'required_owner_confirmation' : 'separate_explicit_owner_instruction',
+      } : { access: !ownerAuthority ? 'outside_owner_authority' : !connectionCurrent ? 'connection_required' : 'grant_required' };
+      const executionRoute = !ownerAuthority ? 'outside_owner_authority'
+        : !connectionCurrent ? 'connection_required'
+        : access === 'grant_required' ? 'grant_required'
+        : access === 'direct' ? 'direct_connector'
+        : ['exact_instruction','exact_signature_instruction'].includes(access) ? 'instructed_connector'
+        : confirmation ? access
+        : 'owner_interface_on_instruction';
+      return { method:route.method, path:route.template, mode, access, executionRoute, ownerInterfaceRoute, section:route.section };
     }),
   }));
 }
@@ -308,6 +337,10 @@ export async function assistantRecordState(action, ownerId, { checkEligibility =
     if (!record) throw assistantError(404, 'The requested record was not found.');
     const state = { revision:digest(JSON.stringify(record)), status:record.status || null,
       decisionActor:record.decidedByRole || null, decisionNotified:typeof record.requesterNotified === 'boolean' ? record.requesterNotified : null };
+    if (action.id === 'building.decide-ordinary' && checkEligibility) {
+      if (!ordinaryBuildingDecisionRecord(record)) throw assistantError(403,'This Building Request is not eligible for delegated decision. Open its owner review.');
+      if (record.status !== 'pending') throw assistantError(409,'Only a pending Building Request can receive a delegated decision.');
+    }
     if (action.id === 'owner.building-file') state.filing = await tableExists('building_workflow_records') ?
       await dbGet('SELECT filed_revision,filed_at,filed_by_user_id FROM building_workflow_records WHERE request_id=?',[record.id]) || null : null;
     return state;
@@ -328,6 +361,22 @@ export async function assistantRecordState(action, ownerId, { checkEligibility =
     }
   }
   return row;
+}
+
+export function ordinaryBuildingDecisionRecord(record) {
+  return !!record && record.agreement === null
+    && record.decisionAudience !== 'owner' && !record.ownerOnly
+    && !record.statusAccessHash && !record.requestGroupId && !record.delegatedDecision
+    && String(record.org || '').trim() !== 'Zeta Phi Beta Sorority, Incorporated, Gamma Alpha Rho Zeta Chapter';
+}
+
+export function validateOrdinaryBuildingDecision(body) {
+  if (!body || Object.keys(body).length !== 3 || !['approved','denied'].includes(body.decision)
+      || !/^[a-f0-9]{64}$/.test(body.revision || '') || typeof body.note !== 'string'
+      || typeof body.revision !== 'string' || body.note.length > 3000 || body.note !== body.note.trim()
+      || (body.decision === 'denied' && !body.note)) {
+    throw assistantError(400,'Provide the exact current Building Request revision, approve or decline decision, and reviewed note. A decline needs an explanation.');
+  }
 }
 
 const reviewFlags = new Set(['attendanceConfirmed','officersConfirmed','otherBrothersConfirmed','otherBrothersExcusedConfirmed',
@@ -375,7 +424,7 @@ export function assertNoAssistantAttestation(body, { existingDraft = null, kind 
     for (const [key, item] of Object.entries(value)) {
       if ((/(?:signature|attest|consent)/i.test(key) || key==='personalInfoConfirmed')
           && item !== false && item !== null && item !== '') {
-        throw assistantError(403, 'Signatures, attestations and personal confirmations require your own review and tap.');
+        throw assistantError(403, 'The Muse service credential cannot supply signatures, attestations or personal confirmations. Use the authorized owner workflow; required facts and other officers\' attestations remain unresolved until supplied.');
       }
       walk(item, depth + 1);
     }

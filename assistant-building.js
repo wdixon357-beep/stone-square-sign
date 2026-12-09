@@ -1,6 +1,6 @@
 import { dbAll, dbGet } from './db.js';
 import { BUILDING_STORE_MAX_VALUE_BYTES } from './building-store.js';
-import { assistantError, digest } from './assistant-actions.js';
+import { assistantError, digest, ordinaryBuildingDecisionRecord } from './assistant-actions.js';
 
 const string = (value, length = 500) => typeof value === 'string' ? value.slice(0,length) : '';
 const safeTime = value => {
@@ -84,7 +84,11 @@ function projectBuildingRequest(record, filing) {
       attestedBy:agreement.secretaryAttestation?.attestedAt ? {name:string(agreement.secretaryAttestation.name,250),
         title:string(agreement.secretaryAttestation.title,100),at:safeTime(agreement.secretaryAttestation.attestedAt)} : null,
       filedCompletedAt:filing?.filed_revision===revision?safeTime(filing.filed_at):null,
-      canDecide:false,canAttest:false,canFile:false,personalReviewRequired:true};
+      canDecide:false,canAttest:false,canFile:false,personalReviewRequired:true,
+      ordinaryDecisionEligible:record.status==='pending' && ordinaryBuildingDecisionRecord(record),
+      // Expose only the durable operation reference, not the owner ID or proof.
+      delegatedDecisionExecutionId:/^[0-9a-f-]{36}$/.test(record.delegatedDecision?.executionId || '')
+        ? record.delegatedDecision.executionId : null};
 }
 
 export async function assistantBuildingProjection() {

@@ -3,7 +3,66 @@ import assert from 'node:assert/strict';
 import express from 'express';
 const db=await import('../db.js');
 const access=await import('../assistant-access.js');
+const {ASSISTANT_CAPABILITIES,describeAssistantWorkflows,supportedAssistantSignatures}=await import('../assistant-actions.js');
 const {installAssistantGateway}=await import('../assistant-gateway.js');
+const personalOwnerInterfaceActions=[
+  'building.request','building.decide','candidates.view','signature.manage','settings.manage',
+  'owner.record-approval','owner.proposals-decide','owner.minutes-lodge-approval',
+  'owner.building-file','owner.building-agreement','owner.report-signature',
+];
+assert.deepEqual([...supportedAssistantSignatures].sort(),[
+  'documents.sign','owner.dispensation-sign','owner.minutes-master','owner.minutes-preparer','owner.treasury-attest',
+]);
+const expectedPersonal=[...personalOwnerInterfaceActions,...supportedAssistantSignatures].sort();
+assert.deepEqual(ASSISTANT_CAPABILITIES.filter(item=>item.mode==='personal').map(item=>item.id).sort(),expectedPersonal);
+const catalog=options=>describeAssistantWorkflows({ownerRole:'owner',enabled:true,permissions:['calendar.view','calendar.manage'],...options});
+const operation=(list,id)=>list.find(item=>item.id===id).operations[0];
+const instructed=catalog({commandExecution:true,signatureExecution:true});
+for(const id of personalOwnerInterfaceActions){
+  for(const op of instructed.find(item=>item.id===id).operations){
+    assert.equal(op.executionRoute,'owner_native_review',id);
+    assert.equal(op.ownerInterfaceRoute.access,'owner_native_review',id);
+    assert.equal(op.ownerInterfaceRoute.authorization,'required_owner_confirmation',id);
+    assert.equal(op.ownerInterfaceRoute.sessionVerification,'required_at_execution',id);
+    assert.equal(op.mode,'personal',id);
+  }
+}
+for(const id of supportedAssistantSignatures){
+  assert.equal(operation(instructed,id).executionRoute,'instructed_connector',id);
+  assert.equal(operation(instructed,id).access,'exact_signature_instruction',id);
+  assert.equal(operation(catalog({signatureExecution:false}),id).executionRoute,'owner_signature_confirmation',id);
+  assert.equal(operation(catalog({signatureExecution:false}),id).access,'owner_signature_confirmation',id);
+}
+const tracker=operation(instructed,'candidates.edit');
+assert.equal(tracker.mode,'unavailable');assert.equal(tracker.access,'unavailable');
+assert.equal(tracker.executionRoute,'owner_interface_on_instruction');assert.equal(tracker.ownerInterfaceRoute.surface,'candidate_tracker');
+for(const id of ['proposals.create','owner.correspondence-sign','owner.building-attest']){
+  for(const op of instructed.find(item=>item.id===id).operations){
+    assert.equal(op.executionRoute,'outside_owner_authority',id);assert.equal(op.ownerInterfaceRoute.access,'outside_owner_authority',id);
+    assert.equal(op.mode,'unavailable',id);
+  }
+}
+assert.equal(operation(instructed,'calendar.view').executionRoute,'direct_connector');
+assert.equal(operation(instructed,'calendar.manage').executionRoute,'instructed_connector');
+assert.equal(operation(catalog({commandExecution:false}),'calendar.manage').access,'owner_approval');
+assert.equal(operation(catalog({commandExecution:false}),'calendar.manage').executionRoute,'owner_approval');
+assert.equal(operation(catalog({permissions:[],commandExecution:true}),'calendar.manage').access,'grant_required');
+assert.equal(operation(catalog({permissions:[],commandExecution:true}),'calendar.manage').executionRoute,'grant_required');
+assert.deepEqual(operation(catalog({permissions:[],commandExecution:true}),'calendar.manage').ownerInterfaceRoute,{access:'grant_required'});
+assert.equal(operation(catalog({permissions:[]}),'calendar.view').access,'grant_required');
+assert.equal(operation(catalog({enabled:false,commandExecution:true,signatureExecution:true}),'owner.minutes-master').access,'connection_required');
+assert.equal(operation(catalog({enabled:false,commandExecution:true,signatureExecution:true}),'owner.minutes-master').executionRoute,'connection_required');
+assert.equal(operation(catalog({enabled:false}),'building.decide').ownerInterfaceRoute.access,'connection_required');
+for(const stale of [{revokedAt:'2000-01-01T00:00:00Z'},{expiresAt:'2000-01-01T00:00:00Z'},{expiresAt:'invalid'},{hasToken:false}]){
+  const op=operation(catalog({...stale,commandExecution:true,signatureExecution:true}),'owner.minutes-master');
+  assert.equal(op.access,'connection_required');assert.equal(op.executionRoute,'connection_required');
+  assert.equal(op.ownerInterfaceRoute.access,'connection_required');
+}
+for(const ownerRole of [null,'secretary','warden']){
+  for(const item of catalog({ownerRole,commandExecution:true,signatureExecution:true}))for(const op of item.operations){
+    assert.equal(op.executionRoute,'outside_owner_authority');assert.equal(op.ownerInterfaceRoute.access,'outside_owner_authority');
+  }
+}
 await db.connect();
 let server;
 try {
@@ -42,6 +101,18 @@ try {
   assert.equal(me.status,200);assert.equal(me.data.assistant.commandExecution,true);assert.equal(me.data.assistant.signatureExecution,true);
   assert.match(me.data.instructions.commandInstructions,/owner delegation/);
   assert.equal(me.data.instructions.commandTools.includes('authorize_instruction'),true);
+  assert.equal(operation(me.data.workflows,'building.decide').executionRoute,'owner_native_review');
+  assert.equal(operation(me.data.workflows,'owner.minutes-master').executionRoute,'instructed_connector');
+  assert.equal(operation(me.data.workflows,'candidates.edit').ownerInterfaceRoute.surface,'candidate_tracker');
+  assert.match(me.data.instructions.ownerInterfaceActions,/already authenticated owner Dashboard/);
+  assert.match(me.data.instructions.ownerInterfaceActions,/explicit instruction/);
+  assert.match(me.data.instructions.ownerInterfaceActions,/current record, revision/);
+  assert.match(me.data.instructions.ownerInterfaceActions,/does not prove a current browser login/);
+  assert.match(me.data.instructions.ownerInterfaceActions,/never authorizes an automatic identity switch or browser fallback/);
+  assert.match(me.data.instructions.ownerInterfaceActions,/Preserve policy-off approval and confirmation requirements/);
+  assert(!JSON.stringify(me.data).includes('own review and tap'));
+  assert(!JSON.stringify(me.data).includes('hasFullAccess'));
+  assert(!JSON.stringify(me.data).includes('ownerInterfaceAuthenticated'));
   const proposal=await call('/api/assistant/requests',{token,method:'POST',body:{actionId:'calendar.manage',method:'POST',path:'/api/lodge-calendar',
     body:{title:'Synthetic event only'},requestKey:'route-instruction-001'}});
   assert.equal(proposal.status,201,JSON.stringify(proposal.data));

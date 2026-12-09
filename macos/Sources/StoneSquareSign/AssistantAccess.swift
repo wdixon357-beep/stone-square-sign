@@ -56,7 +56,7 @@ func assistantStatusLabel(_ status: String) -> String {
     case "awaiting_master_attestation": return "Awaiting your Master review"
     case "awaiting_preparer": return "Awaiting the preparing officer"
     case "personal": return "Your own review required"
-    case "completed_personally": return "Completed by you"
+    case "completed_personally": return "Completed in owner session"
     case "authorized": return "Authorized through Muse, awaiting execution"
     case "uncertain": return "Outcome needs verification"
     default: return status.replacingOccurrences(of: "_", with: " ").capitalized
@@ -98,8 +98,8 @@ struct AssistantCapability: Decodable, Identifiable {
         switch mode {
         case "standing": return "Granted preparation and reading"
         case "approval": return "Your approval for each change"
-        case "personal": return "Your own tap required"
-        default: return "Unavailable to Muse"
+        case "personal": return "Owner review"
+        default: return "Unavailable to the connector"
         }
     }
 }
@@ -609,6 +609,7 @@ struct MuseAssistantView: View {
     private func effectiveModeLabel(_ capability: AssistantCapability) -> String {
         if capability.mode == "approval" && workspace.assistant?.commandExecution == true { return "Runs on your instruction when granted" }
         if capability.supportsSignatureInstruction && workspace.assistant?.signatureExecution == true { return "Signature on your instruction" }
+        if capability.id == "candidates.edit" { return "Owner Tracker interface on instruction" }
         return capability.modeLabel
     }
     private func effectiveDescription(_ capability: AssistantCapability) -> String {
@@ -636,7 +637,7 @@ struct MyAttestationsView: View {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     Text("Open an item to review its exact statement and effects. Ordinary attestations continue in the record's normal review screen. Muse signature requests have one secure confirmation below. Opening this queue does not sign or attest anything.").fixedSize(horizontal: false, vertical: true)
                     AssistantSignatureQueue()
-                    if workspace.loaded && workspace.attestations.isEmpty { ContentUnavailableView("No other pending personal reviews", systemImage: "checkmark.seal", description: Text("Record-specific reviews will appear here when they require your own action.")) }
+                    if workspace.loaded && workspace.attestations.isEmpty { ContentUnavailableView("No other pending personal reviews", systemImage: "checkmark.seal", description: Text("Record-specific reviews will appear here when they use the authenticated owner interface.")) }
                     ForEach(workspace.attestations) { item in
                         Button { selected = item } label: {
                             VStack(alignment: .leading, spacing: 8) {
@@ -680,7 +681,7 @@ struct AssistantAttestationReview: View {
                     AssistantEffects(effects: item.effects)
                     if let reason = item.reason { Text(reason).foregroundStyle(.orange) }
                     if let revision = item.revision { Text("Reviewed revision: \(revision.formatted)").font(.caption).foregroundStyle(.secondary) }
-                    Text("The current document and preview load in its normal workspace. If anything has changed, review it again. Any signature or attestation still needs your own explicit confirmation there.").font(.callout).foregroundStyle(.secondary)
+                    Text("The current document and preview load in its normal workspace. If anything has changed, review it again. Follow the required owner review and confirmation for this record.").font(.callout).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             AssistantStatus(message: message)
@@ -755,7 +756,7 @@ private struct AssistantRequestSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Status: \(assistantStatusLabel(currentRequest.status))").font(.headline)
                     AssistantEffects(effects: currentRequest.effects)
-                    if workspace.isPersonal(currentRequest) { Text("This queue item opens your personal review. Supported signatures can also use a separate document-specific Muse request under your saved signature setting.").fontWeight(.semibold) }
+                    if workspace.isPersonal(currentRequest) { Text("This queue item opens the owner interface. Follow the required owner review and confirmation for this record. Supported signatures can also use a separate document-specific Muse request under your saved signature setting.").fontWeight(.semibold) }
                     Text("Expires \(LodgeDateTime.display(currentRequest.expiresAt))").font(.caption).foregroundStyle(.secondary)
                     DisclosureGroup("Exact proposed change", isExpanded: $showingExactChange) {
                         Text("\(currentRequest.method) \(currentRequest.path)").font(.system(.caption, design: .monospaced)).textSelection(.enabled)

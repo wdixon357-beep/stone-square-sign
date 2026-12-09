@@ -46,7 +46,8 @@ assert.equal(calls.length, 1); assert.equal(calls[0].method, 'GET', 'Opening acc
 const policyInput = name => accessRoot.querySelectorAll('input').find(input => input.name === name);
 assert.equal(policyInput('commandExecution').checked, false, 'Older saved settings default to separate approval');
 assert.equal(policyInput('signatureExecution').checked, false, 'Older saved settings never enable instructed signatures');
-assert.match(accessRoot.textContent, /My own action/); assert.match(accessRoot.textContent, /Grand View account work/);
+assert.match(accessRoot.textContent, /Owner review/); assert.match(accessRoot.textContent, /Grand View account work/);
+assert.doesNotMatch(accessRoot.textContent, /Your own tap required|own review and tap/);
 assert.equal(accessRoot.querySelectorAll('input').filter(input => ['minutes.master', 'building.approve', 'external.members'].includes(input.value)).length, 0, 'Personal and unavailable actions never become grant inputs');
 assert.equal(findButton(accessRoot, 'Approve this change') !== undefined, true);
 assert.equal(accessRoot.querySelectorAll('button').filter(item => item.textContent === 'Approve this change').length, 1, 'Only a pending, non-signature approval has a decision control');

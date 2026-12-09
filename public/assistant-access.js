@@ -1,7 +1,7 @@
 import { formatEasternClockRange, formatEasternTimestamp } from './eastern-time.js';
 const MODE_LABELS = {
   standing: 'Standing permission', approval: 'Ask me first',
-  personal: 'My own action', unavailable: 'Unavailable',
+  personal: 'Owner review', unavailable: 'Unavailable to the connector',
 };
 const STATUS_LABELS = {
   pending: 'Awaiting your decision', approved: 'Approved, awaiting execution',
@@ -9,7 +9,7 @@ const STATUS_LABELS = {
   executing: 'Execution in progress', completed: 'Completed', declined: 'Declined',
   stale: 'Changed, review again', expired: 'Expired', revoked: 'Access revoked',
   failed: 'Failed', unknown: 'Outcome unverified', uncertain: 'Outcome unverified',
-  queued: 'Awaiting your review', personal: 'Requires your own action',
+  queued: 'Awaiting your review', personal: 'Owner interface review',
 };
 const INSTRUCTED_SIGNATURE_ACTIONS = new Set(['documents.sign', 'owner.minutes-preparer', 'owner.minutes-master', 'owner.treasury-attest', 'owner.dispensation-sign']);
 const remainingAccessDays = expiresAt => {
@@ -144,7 +144,8 @@ export class AssistantWorkspace {
         const row = node('div', undefined, 'assistant-capability'); const label = node('label', undefined, 'assistant-check');
         const savedInstruction = capability.mode === 'approval' && assistant?.commandExecution === true;
         const savedSignatureInstruction = INSTRUCTED_SIGNATURE_ACTIONS.has(capability.id) && assistant?.signatureExecution === true;
-        const modeLabel = savedInstruction ? 'Runs on your instruction when granted' : savedSignatureInstruction ? 'Signature on your instruction' : MODE_LABELS[capability.mode] || 'Unavailable';
+        const modeLabel = savedInstruction ? 'Runs on your instruction when granted' : savedSignatureInstruction ? 'Signature on your instruction'
+          : capability.id === 'candidates.edit' ? 'Owner Tracker interface on instruction' : MODE_LABELS[capability.mode] || 'Unavailable';
         const copy = node('span'); copy.append(node('strong', capability.label || capability.id), node('span', modeLabel, `assistant-mode assistant-mode-${capability.mode}`));
         if (['standing', 'approval'].includes(capability.mode)) {
           const input = node('input'); input.type = 'checkbox'; input.value = capability.id; input.checked = selected.has(capability.id); permissionInputs.push(input); label.append(input);
@@ -261,7 +262,7 @@ export class AssistantWorkspace {
       if (request.receipt) { const receipt = node('details'); receipt.append(node('summary', 'Recorded outcome'), node('pre', displayRequestDetails(request.receipt), 'assistant-change')); article.append(receipt); }
       const message = notice(); const controls = node('div', undefined, 'row-buttons');
       if (personal) {
-        article.append(node('p', 'This queue item opens your personal review. Supported signatures can also use a separate document-specific Muse request under your saved signature setting.', 'helper'));
+        article.append(node('p', 'This queue item opens the owner interface. Follow the required owner review and confirmation for this record. Supported signatures can also use a separate document-specific Muse request under your saved signature setting.', 'helper'));
         controls.append(button('Open my review', () => this.openPersonalRequest(request, message)));
       } else if (capability?.mode === 'approval' && ['pending', 'authorized'].includes(request.status)) {
         if (request.status === 'pending') controls.append(button('Approve this change', () => this.decide(request, 'approve', message, controls), 'primary'));

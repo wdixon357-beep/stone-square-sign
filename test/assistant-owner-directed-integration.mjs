@@ -76,7 +76,41 @@ try{
  const effective=value(await mcp('workspace',{}));assert.equal(effective.assistant.commandExecution,true);assert.equal(effective.assistant.signatureExecution,true);
  assert.equal(workflow(effective,'owner.proposals-feedback').operations[0].access,'exact_instruction');
  assert.equal(workflow(effective,'documents.sign').operations[0].access,'exact_signature_instruction');
+ let treasuryRecoveryProbe;
+ {
+ const recoverOp=workflow(effective,'treasury.prepare').operations.find(item=>item.path.endsWith('/recover-transactions'));
+ assert.equal(recoverOp.executionRoute,'direct_connector');
+ const sourceForm=new FormData();
+ sourceForm.set('intent','complete');
+ const draft=(await api('/api/treasury/drafts',{token:owner,method:'POST'})).data.report;
+ assert(draft?.draft?.periodEnd,'Owner can create an isolated unsigned report.');
+ const [year,month,day]=draft.draft.periodEnd.split('-');
+ sourceForm.set('sourceText',[
+   'DEXSTA Federal Credit Union','Statement Period',`${month}/${day}/${year} - ${month}/${day}/${year}`,
+   '0000 - NO-INTEREST SHARE DRAFT','Balance Forward 100.00',
+   `${month}/${day} ${month}/${day} Deposit ACH Synthetic posted amount`,'25.00 125.00',
+   'Ending Balance 125.00','Post Eff Transaction Description Amount Balance',
+ ].join('\n'));
+ const treasuryImport=await fetch(base+'/api/treasury/generate',{method:'POST',headers:{Authorization:`Bearer ${owner}`},body:sourceForm});
+ assert.equal(treasuryImport.status,201);
+ const report=(await treasuryImport.json()).report;
+ const cleared=await api(`/api/treasury/${report.id}`,{token:owner,method:'PUT',body:{revision:report.revision,draft:{...report.draft,transactions:[],remarks:'Keep this synthetic edit.'}}});
+ assert.equal(cleared.status,200);
+ const before=cleared.data.report;
+ const recovery=`/api/treasury/${report.id}/recover-transactions`;
+ treasuryRecoveryProbe={method:'POST',path:recovery,body:{revision:before.revision}};
+ assert((await mcp('read',{method:'POST',path:recovery,body:{revision:before.revision-1}})).isError,'A stale report revision cannot preview recovery.');
+ const recovered=value(await mcp('read',treasuryRecoveryProbe));
+ assert.equal(recovered.recoveredCount,1);
+ assert.equal(recovered.draft.transactions[0].amount,'25.00');
+ assert.equal(recovered.draft.remarks,'Keep this synthetic edit.');
+ assert.equal(recovered.draft.sourceReviewed,false);
+ const readBack=(await api('/api/treasury',{token:owner})).data.reports.find(x=>x.id===report.id);
+ assert.equal(readBack.revision,before.revision);
+ assert.equal(readBack.draft.transactions.length,0,'Preview never saves recovered transactions.');
+ assert.equal(readBack.preparerAttestedAt,null,'Preview never attests.');
  assert.equal((await mcp('authorize_instruction',instruction)).isError,true,'Policy change invalidates old requests.');
+ }
  const current=value(await mcp('request_upload',{...input,requestKey:'file-instruction-002'})).request;
  const authorized=value(await mcp('authorize_instruction',{...instruction,requestId:current.id,fingerprint:current.fingerprint})).request;
  assert.equal(authorized.status,'authorized');assert.equal(authorized.authorization.source,'owner_delegation');
@@ -123,7 +157,11 @@ try{
  const feedbackAudit=(await api('/api/admin/activity',{token:owner})).data.events.find(item=>item.action==='proposal_changes_requested');
  assert.equal(feedbackAudit.actorType,'assistant');
  assert.equal(feedbackAudit.assistantRequestId,staged.id);
+ const narrowed=await api('/api/assistant/access',{token:owner,method:'PUT',body:{permissions:permissions.filter(id=>id!=='treasury.prepare')}});
+ assert.equal(narrowed.status,200);
+ assert((await mcp('read',treasuryRecoveryProbe)).isError,'Treasury preview no longer works after its grant is removed.');
  console.log('PASS: real isolated MCP report import and upload above 4 MiB, owner-only opt-in, stale-policy denial, exact bytes, protected download, truthful actor receipt and duplicate prevention.');
+ console.log('PASS: assigned unsigned Treasury transaction recovery preview, stale revision and removed grant rejection, and no saved report or attestation changes.');
 }finally{
  const exited=once(server,'exit');server.kill();await exited;await rm(work,{recursive:true,force:true});
 }

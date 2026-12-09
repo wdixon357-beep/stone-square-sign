@@ -1,0 +1,10 @@
+--- a/api/reservation.js
++++ b/api/reservation.js
+@@ -388,6 +388,7 @@
+     const all = await loadAll();
+     const r = all.find(x => x.id === String(q.decide).toUpperCase().trim());
+     if (!r) return res.status(404).json({ error: "not_found" });
++    if (r.delegatedDecision) return res.status(409).json({ error: "delegated_decision_already_recorded" });
+     if(decision==='denied'&&!String(note||'').trim())return res.status(400).json({error:'decline_reason_required'});
+     if(isGapz(r)&&who.role!=='wm')return res.status(403).json({error:'owner_only'});
+     if(isGapz(r)&&decision==='approved')return res.status(409).json({error:'agreement_signatures_required'});

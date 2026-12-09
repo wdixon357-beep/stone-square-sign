@@ -15,8 +15,22 @@ const invoke=async(method,params={},extra={},handlerOverride=handler)=>{
   await handlerOverride({assistant:{id:'separate-assistant'},assistantRawToken:'synthetic-secret',body:{jsonrpc:'2.0',id:1,method,params},...extra},res);
   return {value,status};
 };
-assert.equal((await invoke('initialize',{protocolVersion:'2025-03-26'})).value.result.protocolVersion,'2025-03-26');
-const names=(await invoke('tools/list')).value.result.tools.map(tool=>tool.name);
+const initialized=(await invoke('initialize',{protocolVersion:'2025-03-26'})).value.result;
+assert.equal(initialized.protocolVersion,'2025-03-26');
+assert.match(initialized.instructions,/executionRoute and ownerInterfaceRoute/);
+assert.match(initialized.instructions,/already authenticated owner Dashboard browser or native interface/);
+assert.match(initialized.instructions,/explicit owner instruction/);
+assert.match(initialized.instructions,/does not prove a current login or authorize any particular action/);
+assert.match(initialized.instructions,/never copy owner credentials or reusable signature images/);
+assert.match(initialized.instructions,/never authorizes automatic identity switching or browser fallback/);
+const listedTools=(await invoke('tools/list')).value.result.tools;
+const names=listedTools.map(tool=>tool.name);
+const toolDescription=name=>listedTools.find(tool=>tool.name===name).description;
+assert.match(toolDescription('workspace'),/only for owner_interface_on_instruction/);
+assert.match(toolDescription('request_action'),/return the review to the owner/);
+assert.match(toolDescription('request_signature'),/return the secure confirmation link for the owner to complete/);
+assert.match(initialized.instructions,/owner_signature_confirmation or owner_native_review, return the exact owner step without performing it/);
+assert(!initialized.instructions.includes('own review and tap'));
 assert.deepEqual(names,['workspace','read','read_file','import_report_source','request_action','request_upload','authorize_instruction','requests','execute','request_signature','signature_status','sign_instruction']);
 assert(!names.some(name=>/^(?:sign|attest|apply_signature|execute_signature)$/.test(name)));
 for(const path of ['https://untrusted.invalid/api/minutes','//untrusted.invalid/api/minutes','/api/../admin','/api/%6dinutes','/api/profile/signature','/api/reports/handoff','/api/unknown']){

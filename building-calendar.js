@@ -6,6 +6,8 @@ import { initSignaturePolicySchema, assertApprovedSignature } from './signature-
 import { mountBuildingAgreementRoutes } from './building-agreements.js';
 import { readAssistantBuildingArchive, assistantBuildingProjection, assistantBuildingAlerts, assistantBuildingReviewSource } from './assistant-building.js';
 import { formatEasternClock } from './public/eastern-time.js';
+import { describeAssistantWorkflows, ordinaryBuildingDecisionRecord, validateOrdinaryBuildingDecision, digest } from './assistant-actions.js';
+import { assertAssistantRecordUnchanged } from './assistant-access.js';
 const fail=(statusCode,message)=>Object.assign(new Error(message),{statusCode});
 const DATE=/^\d{4}-\d{2}-\d{2}$/;const TIME=/^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const LODGE_ADDRESS='208 East Lake Street, Middletown, DE 19709';
@@ -136,7 +138,8 @@ const PORTAL_ATTESTATION_ORGANIZATION='Zeta Phi Beta Sorority, Incorporated, Gam
 const unconfirmedPortalAction=()=>fail(502,'The action could not be confirmed. Refresh Building Requests and check the request before trying again.');
 const isPortalResponseFor=(payload,id)=>payload.ok===true&&typeof payload.request?.id==='string'
  &&payload.request.id.trim().toUpperCase()===id.trim().toUpperCase();
-export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildingEmail=async()=>false,alertCache=createBuildingAlertCache()}){
+export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildingEmail=async()=>false,alertCache=createBuildingAlertCache(),
+ delegatedDecisionSecret=process.env.BUILDING_STORE_BRIDGE_SECRET || ''}){
  const alertKey=req=>JSON.stringify([req.user.id,req.user.role,resolvePermissions(req.user)]);
  let lastObservation=0;
  const observationStamp=()=>{lastObservation=Math.max(Date.now(),lastObservation+1);return new Date(lastObservation).toISOString();};
@@ -259,8 +262,20 @@ export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildin
   const dateTime={date:validDate(request.date)?request.date:null,start:TIME.test(request.start)?formatEasternClock(request.start):null,
    end:TIME.test(request.end)?formatEasternClock(request.end):null,timezone:'America/New_York'};
   const review=reviewAvailability(request,reservations,calendar,manual);
+  const decision=describeAssistantWorkflows({...req.assistant,ownerRole:req.user.role})
+   .find(action=>action.id==='building.decide').operations.find(operation=>operation.method==='POST');
+  const ordinary=describeAssistantWorkflows({...req.assistant,ownerRole:req.user.role})
+   .find(action=>action.id==='building.decide-ordinary').operations[0];
   res.json({request,dateTime,availability:review,
-   readOnly:true,canDecide:false,source:'verified_local_postgres',archiveRevision});
+   readOnly:true,canDecide:false,source:'verified_local_postgres',archiveRevision,
+   decisionAccess:{scope:'assistant_connector',actionId:'building.decide',connectorAccess:decision.access,
+    executionRoute:decision.executionRoute,ownerInterfaceRoute:decision.ownerInterfaceRoute,
+    ordinaryDecision: request.status==='pending' && request.ordinaryDecisionEligible ? {
+      actionId:'building.decide-ordinary', access:ordinary.access, executionRoute:ordinary.executionRoute,
+      path:`/api/building/requests/${request.id}/delegated-decision`, revision:request.revision,
+      effects:'Records an ordinary decision without signing. Requester notification is separate.',
+    } : null,
+    guidance:'readOnly and canDecide describe this Muse service credential. Open the exact request for the required decision in the authenticated owner interface. Approval uses the saved signature. Where required, Secretary attestation is separate. A connector denial or this descriptor never authorizes automatic identity switching. Verify the saved decision and audit afterward; requester notification remains separate evidence.'}});
  }catch(e){next(e)}});
  app.get('/api/building/alerts',requireAuth,permit('building.view'),async(req,res,next)=>{try{
   res.setHeader('Cache-Control','private, no-store');
@@ -317,6 +332,59 @@ export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildin
    }catch{notificationWarnings.push('The agreement is in the Dashboard, but the Assistant Secretary email notice could not be delivered.');}
   }
   res.json({...payload,notificationWarnings});
+ }catch(e){next(e)}});
+ app.post('/api/building/requests/:id/delegated-decision',requireAuth,permit('building.decide'),async(req,res,next)=>{try{
+  const execution=req.assistantExecution;
+  if(!req.assistant||req.user.role!=='owner'||execution?.actionId!=='building.decide-ordinary'
+      ||execution.authorization?.source!=='owner_delegation'||execution.ownerUserId!==req.user.id)throw fail(403,'An authorized Muse Building decision is required.');
+  if(!/^[A-Z0-9_-]{1,100}$/.test(req.params.id)||req.originalUrl.includes('?'))throw fail(400,'Use the exact Building Request reference.');
+  validateOrdinaryBuildingDecision(req.body);
+  if(Buffer.byteLength(delegatedDecisionSecret)<32)throw fail(503,'The delegated Building connection is unavailable.');
+  const {decision,note,revision}=req.body;
+  const requestId=req.params.id;
+  const delegation=await withTransaction(async()=>{
+   // Serialize against access revocation or role changes while minting the proof.
+   await dbGet('SELECT id FROM users WHERE id=? FOR SHARE',[req.user.id]);
+   const service=await dbGet('SELECT expires_at FROM assistant_services WHERE id=? FOR SHARE',[req.assistant.id]);
+   await assertAssistantRecordUnchanged(req);
+   const exactRequest=await dbGet('SELECT expires_at FROM assistant_requests WHERE id=? AND assistant_id=? AND status=?',
+    [execution.requestId,req.assistant.id,'executing']);
+   const archive=await readAssistantBuildingArchive();
+   const record=archive.records.find(item=>item.id===requestId);
+   if(!ordinaryBuildingDecisionRecord(record)||record.status!=='pending'||digest(JSON.stringify(record))!==revision)throw fail(409,'The pending Building Request changed. Reopen its current review.');
+   if(decision==='approved'){
+    // Keep the existing approval prerequisite without forwarding any signature.
+    const ink=await dbGet('SELECT signature_bytes FROM profile_signatures WHERE user_id=? FOR SHARE',[req.user.id]);
+    if(!ink?.signature_bytes)throw fail(409,'Save your signature profile before approving this request.');
+    await assertApprovedSignature(req.user,Buffer.from(ink.signature_bytes));
+   }
+   const clock=Date.now();
+   const expiry=Math.min(clock+30_000,Date.parse(service?.expires_at),Date.parse(exactRequest?.expires_at));
+   if(!Number.isFinite(expiry)||expiry<=clock)throw fail(409,'This exact Building decision has expired.');
+   return {executionId:execution.id,ownerUserId:req.user.id,expiresAt:new Date(expiry).toISOString()};
+  });
+  const proof=crypto.createHmac('sha256',delegatedDecisionSecret)
+    .update(JSON.stringify(['ss22-building-decision-v1',requestId,delegation.executionId,delegation.ownerUserId,delegation.expiresAt,revision,decision,note])).digest('hex');
+  const url=new URL('/api/reservation',PORTAL);
+  url.search=new URLSearchParams({dashboard:'1',delegatedDecision:'1',decide:requestId});
+  alertCache.clear();
+  let reply;
+  try {
+   const response=await fetcher(url.href,{method:'POST',redirect:'error',signal:AbortSignal.timeout(18_000),
+     headers:{'Content-Type':'application/json','x-ss22-building-proof':proof},body:JSON.stringify({decision,note,revision,delegation})});
+   if(!response.ok)throw unconfirmedPortalAction();
+   reply=await response.json();
+  } catch { throw unconfirmedPortalAction(); }
+  finally { alertCache.clear(); }
+  const matches=marker=>marker?.executionId===execution.id&&marker.ownerUserId===req.user.id;
+  if(!isPortalResponseFor(reply,requestId)||reply.request.status!==decision||!matches(reply.delegatedDecision))throw unconfirmedPortalAction();
+  const saved=(await readAssistantBuildingArchive()).records.find(item=>item.id===requestId);
+  if(saved?.status!==decision||saved.note!==note||saved.decidedByRole!=='assistant'
+      ||!Number.isFinite(Date.parse(saved.decidedAt))||!matches(saved.delegatedDecision))throw unconfirmedPortalAction();
+  const requesterNotified=typeof saved.requesterNotified==='boolean' ? saved.requesterNotified : null;
+  await audit(req,'building_request_decided',{id:requestId,decision,delegatedExecutionId:execution.id});
+  res.setHeader('Cache-Control','private, no-store');
+  res.json({ok:true,id:requestId,status:decision,revision:digest(JSON.stringify(saved)),requesterNotified});
  }catch(e){next(e)}});
  app.post('/api/building/requests/:id/attest',requireAuth,async(req,res,next)=>{try{
   if(!['secretary','assistant_secretary'].includes(req.user.role))throw fail(403,'This attestation is assigned to a Secretary officer.');

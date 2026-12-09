@@ -111,7 +111,7 @@ export async function createSignatureRequest(assistant, input) {
   if (path.includes('?') || method !== 'POST') throw fail(400,'INVALID_SIGNATURE_REQUEST','Choose the exact signing POST path without a query.');
   const action = resolveAssistantAction(method,path), operation = adapters.get(action.id);
   if (action.id !== input.actionId || action.mode !== 'personal' || !operation) {
-    throw fail(403,'SIGNATURE_REQUEST_UNSUPPORTED','This signing action is not supported by secure confirmation. Open its existing personal workflow.');
+    throw fail(403,'SIGNATURE_REQUEST_UNSUPPORTED','This action has no frozen-document connector. Open its current owner review for any required confirmation. This request cannot execute it.');
   }
   const body = input.body ?? {};
   const allowedBody=action.id==='owner.treasury-attest'?['revision']:action.id==='owner.dispensation-sign'

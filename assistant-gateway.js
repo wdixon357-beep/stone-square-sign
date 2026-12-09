@@ -60,7 +60,8 @@ export function installAssistantGateway(app, { expectedOrigin }) {
       const exactPath = canonicalAssistantPath(req.originalUrl);
       if (!isAssistantControlRoute(req.method, exactPath)) {
         const action = resolveAssistantAction(req.method, exactPath);
-        if (['personal','unavailable'].includes(action.mode)) throw assistantError(403, 'This action requires your own review and tap.');
+        if (['personal','unavailable'].includes(action.mode)) throw assistantError(403, action.mode === 'unavailable' ? action.description
+          : 'The Muse service credential cannot perform this personal action. Open its owner review. Required owner confirmation cannot be completed by this credential.');
         if (!req.assistant.permissions.includes(action.id)) throw assistantError(403, 'This action has not been granted to Muse Assistant.');
       }
       next();
