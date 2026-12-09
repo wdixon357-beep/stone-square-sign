@@ -6,7 +6,8 @@ import { initSignaturePolicySchema, assertApprovedSignature } from './signature-
 import { mountBuildingAgreementRoutes } from './building-agreements.js';
 import { readAssistantBuildingArchive, assistantBuildingProjection, assistantBuildingAlerts, assistantBuildingReviewSource } from './assistant-building.js';
 import { formatEasternClock } from './public/eastern-time.js';
-import { describeAssistantWorkflows, ordinaryBuildingDecisionRecord, validateOrdinaryBuildingDecision, digest } from './assistant-actions.js';
+import { describeAssistantWorkflows, ordinaryBuildingDecisionRecord, validateOrdinaryBuildingDecision, digest,
+ standardBuildingAgreementRecord, validateStandardBuildingAgreementApproval } from './assistant-actions.js';
 import { assertAssistantRecordUnchanged } from './assistant-access.js';
 const fail=(statusCode,message)=>Object.assign(new Error(message),{statusCode});
 const DATE=/^\d{4}-\d{2}-\d{2}$/;const TIME=/^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -255,17 +256,17 @@ export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildin
   res.setHeader('Cache-Control','private, no-store');
   if(!req.assistant||req.user.role!=='owner')throw fail(403,'This review requires the Worshipful Master’s Muse Assistant connection.');
   if(!/^[A-Za-z0-9_-]{1,100}$/.test(req.params.id))throw fail(404,'Building request not found.');
-  const {request,reservations,archiveRevision}=await assistantBuildingReviewSource(req.params.id);
+  const {request,reservations,archiveRevision,standardAgreementDigest}=await assistantBuildingReviewSource(req.params.id);
   const [calendar,manual]=validDate(request.date)?await Promise.all([
    availability(request.date,request.date),manualLodgeCalendar(request.date,req.assistant.permissions.includes('calendar.view')),
   ]):[{busy:[],warning:null},{blocks:[],limitations:[]}];
   const dateTime={date:validDate(request.date)?request.date:null,start:TIME.test(request.start)?formatEasternClock(request.start):null,
    end:TIME.test(request.end)?formatEasternClock(request.end):null,timezone:'America/New_York'};
   const review=reviewAvailability(request,reservations,calendar,manual);
-  const decision=describeAssistantWorkflows({...req.assistant,ownerRole:req.user.role})
-   .find(action=>action.id==='building.decide').operations.find(operation=>operation.method==='POST');
-  const ordinary=describeAssistantWorkflows({...req.assistant,ownerRole:req.user.role})
-   .find(action=>action.id==='building.decide-ordinary').operations[0];
+  const workflows=describeAssistantWorkflows({...req.assistant,ownerRole:req.user.role});
+  const decision=workflows.find(action=>action.id==='building.decide').operations.find(operation=>operation.method==='POST');
+  const ordinary=workflows.find(action=>action.id==='building.decide-ordinary').operations[0];
+  const standard=workflows.find(action=>action.id==='building.approve-standard-agreement').operations[0];
   res.json({request,dateTime,availability:review,
    readOnly:true,canDecide:false,source:'verified_local_postgres',archiveRevision,
    decisionAccess:{scope:'assistant_connector',actionId:'building.decide',connectorAccess:decision.access,
@@ -274,6 +275,12 @@ export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildin
       actionId:'building.decide-ordinary', access:ordinary.access, executionRoute:ordinary.executionRoute,
       path:`/api/building/requests/${request.id}/delegated-decision`, revision:request.revision,
       effects:'Records an ordinary decision without signing. Requester notification is separate.',
+    } : null,
+    standardAgreementApproval: standardAgreementDigest ? {
+      actionId:'building.approve-standard-agreement', access:standard.access,executionRoute:standard.executionRoute,
+      path:`/api/building/requests/${request.id}/delegated-agreement`,revision:request.revision,
+      agreementDigest:standardAgreementDigest,agreementVersion:'2026-08-v1',
+      effects:'Records approval while preserving the existing requester acceptance. No signature or attestation is added. Requester notification is separate.',
     } : null,
     guidance:'readOnly and canDecide describe this Muse service credential. Open the exact request for the required decision in the authenticated owner interface. Approval uses the saved signature. Where required, Secretary attestation is separate. A connector denial or this descriptor never authorizes automatic identity switching. Verify the saved decision and audit afterward; requester notification remains separate evidence.'}});
  }catch(e){next(e)}});
@@ -333,14 +340,15 @@ export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildin
   }
   res.json({...payload,notificationWarnings});
  }catch(e){next(e)}});
- app.post('/api/building/requests/:id/delegated-decision',requireAuth,permit('building.decide'),async(req,res,next)=>{try{
+ const delegatedBuildingDecision=agreement=>async(req,res,next)=>{try{
+  const actionId=agreement?'building.approve-standard-agreement':'building.decide-ordinary';
   const execution=req.assistantExecution;
-  if(!req.assistant||req.user.role!=='owner'||execution?.actionId!=='building.decide-ordinary'
+  if(!req.assistant||req.user.role!=='owner'||execution?.actionId!==actionId
       ||execution.authorization?.source!=='owner_delegation'||execution.ownerUserId!==req.user.id)throw fail(403,'An authorized Muse Building decision is required.');
   if(!/^[A-Z0-9_-]{1,100}$/.test(req.params.id)||req.originalUrl.includes('?'))throw fail(400,'Use the exact Building Request reference.');
-  validateOrdinaryBuildingDecision(req.body);
+  if(agreement)validateStandardBuildingAgreementApproval(req.body);else validateOrdinaryBuildingDecision(req.body);
   if(Buffer.byteLength(delegatedDecisionSecret)<32)throw fail(503,'The delegated Building connection is unavailable.');
-  const {decision,note,revision}=req.body;
+  const {decision,note,revision,agreementDigest}=req.body;
   const requestId=req.params.id;
   const delegation=await withTransaction(async()=>{
    // Serialize against access revocation or role changes while minting the proof.
@@ -351,7 +359,9 @@ export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildin
     [execution.requestId,req.assistant.id,'executing']);
    const archive=await readAssistantBuildingArchive();
    const record=archive.records.find(item=>item.id===requestId);
-   if(!ordinaryBuildingDecisionRecord(record)||record.status!=='pending'||digest(JSON.stringify(record))!==revision)throw fail(409,'The pending Building Request changed. Reopen its current review.');
+   if(!(agreement?standardBuildingAgreementRecord(record):ordinaryBuildingDecisionRecord(record))
+     ||record.status!=='pending'||digest(JSON.stringify(record))!==revision
+     ||agreement&&digest(JSON.stringify(record.agreement))!==agreementDigest)throw fail(409,'The pending Building Request or agreement changed. Reopen its current review.');
    if(decision==='approved'){
     // Keep the existing approval prerequisite without forwarding any signature.
     const ink=await dbGet('SELECT signature_bytes FROM profile_signatures WHERE user_id=? FOR SHARE',[req.user.id]);
@@ -363,15 +373,17 @@ export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildin
    if(!Number.isFinite(expiry)||expiry<=clock)throw fail(409,'This exact Building decision has expired.');
    return {executionId:execution.id,ownerUserId:req.user.id,expiresAt:new Date(expiry).toISOString()};
   });
-  const proof=crypto.createHmac('sha256',delegatedDecisionSecret)
-    .update(JSON.stringify(['ss22-building-decision-v1',requestId,delegation.executionId,delegation.ownerUserId,delegation.expiresAt,revision,decision,note])).digest('hex');
+  const tuple=[agreement?'ss22-building-agreement-v1':'ss22-building-decision-v1',requestId,delegation.executionId,delegation.ownerUserId,delegation.expiresAt,revision,decision,note];
+  if(agreement)tuple.push(agreementDigest);
+  const proof=crypto.createHmac('sha256',delegatedDecisionSecret).update(JSON.stringify(tuple)).digest('hex');
   const url=new URL('/api/reservation',PORTAL);
-  url.search=new URLSearchParams({dashboard:'1',delegatedDecision:'1',decide:requestId});
+  url.search=new URLSearchParams({dashboard:'1',[agreement?'delegatedAgreement':'delegatedDecision']:'1',decide:requestId});
   alertCache.clear();
   let reply;
   try {
    const response=await fetcher(url.href,{method:'POST',redirect:'error',signal:AbortSignal.timeout(18_000),
-     headers:{'Content-Type':'application/json','x-ss22-building-proof':proof},body:JSON.stringify({decision,note,revision,delegation})});
+     headers:{'Content-Type':'application/json','x-ss22-building-proof':proof},
+     body:JSON.stringify({decision,note,revision,...(agreement?{agreementDigest}:{}),delegation})});
    if(!response.ok)throw unconfirmedPortalAction();
    reply=await response.json();
   } catch { throw unconfirmedPortalAction(); }
@@ -380,12 +392,15 @@ export function mountBuildingCalendar(app,{requireAuth,fetcher=fetch,sendBuildin
   if(!isPortalResponseFor(reply,requestId)||reply.request.status!==decision||!matches(reply.delegatedDecision))throw unconfirmedPortalAction();
   const saved=(await readAssistantBuildingArchive()).records.find(item=>item.id===requestId);
   if(saved?.status!==decision||saved.note!==note||saved.decidedByRole!=='assistant'
-      ||!Number.isFinite(Date.parse(saved.decidedAt))||!matches(saved.delegatedDecision))throw unconfirmedPortalAction();
+      ||!Number.isFinite(Date.parse(saved.decidedAt))||!matches(saved.delegatedDecision)
+      ||agreement&&digest(JSON.stringify(saved.agreement??null))!==agreementDigest)throw unconfirmedPortalAction();
   const requesterNotified=typeof saved.requesterNotified==='boolean' ? saved.requesterNotified : null;
-  await audit(req,'building_request_decided',{id:requestId,decision,delegatedExecutionId:execution.id});
+  await audit(req,'building_request_decided',{id:requestId,decision,delegatedExecutionId:execution.id,...(agreement?{agreementDigest,agreementPreserved:true}:{})});
   res.setHeader('Cache-Control','private, no-store');
-  res.json({ok:true,id:requestId,status:decision,revision:digest(JSON.stringify(saved)),requesterNotified});
- }catch(e){next(e)}});
+  res.json({ok:true,id:requestId,status:decision,revision:digest(JSON.stringify(saved)),requesterNotified,...(agreement?{agreementPreserved:true}:{})});
+ }catch(e){next(e)}};
+ app.post('/api/building/requests/:id/delegated-decision',requireAuth,permit('building.decide'),delegatedBuildingDecision(false));
+ app.post('/api/building/requests/:id/delegated-agreement',requireAuth,permit('building.decide'),delegatedBuildingDecision(true));
  app.post('/api/building/requests/:id/attest',requireAuth,async(req,res,next)=>{try{
   if(!['secretary','assistant_secretary'].includes(req.user.role))throw fail(403,'This attestation is assigned to a Secretary officer.');
   const {revision}=req.body||{};if(typeof revision!=='string'||!revision)throw fail(400,'Review the current agreement before attesting.');

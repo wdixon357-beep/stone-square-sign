@@ -7,6 +7,8 @@ const GAPZ='Zeta Phi Beta Sorority, Incorporated, Gamma Alpha Rho Zeta Chapter';
 const isGapz=r=>String(r?.org||'').trim()===GAPZ;
 const FLEXIBLE_ATTESTATION_VERSION='gapz-2026-09-23-v4';
 const DELEGATED_DECISION_VERSION='ss22-building-decision-v1';
+const DELEGATED_AGREEMENT_VERSION='ss22-building-agreement-v1';
+const STANDARD_AGREEMENT_VERSION='2026-08-v1';
 const DELEGATED_DECISION_PROOF='x-ss22-building-proof';
 const exactKeys=(value,keys)=>value!==null&&typeof value==='object'&&!Array.isArray(value)
  &&Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
@@ -39,6 +41,49 @@ function verifiedDelegatedDecision(req,{secret,backend,now}){
  if(!crypto.timingSafeEqual(Buffer.from(proof,'hex'),computed))reject(401,'Delegated building decision authorization was not verified.');
  return {requestId:query.decide,decision,note,revision:expected,expires,marker:{executionId,ownerUserId}};
 }
+function verifiedDelegatedAgreement(req,{secret,backend,now}){
+ const reject=(status,message)=>{throw delegatedDecisionError(status,message);};
+ if(backend!=='sign-postgres'||typeof secret!=='string'||Buffer.byteLength(secret)<32)
+  reject(503,'Delegated building agreement approvals are unavailable.');
+ const {query,body}=req;
+ if(req.method!=='POST'||Object.hasOwn(req.headers||{},'authorization')
+  ||!exactKeys(query,['dashboard','delegatedAgreement','decide'])||query.dashboard!=='1'||query.delegatedAgreement!=='1'
+  ||typeof query.decide!=='string'||!/^[A-Z0-9_-]{1,100}$/.test(query.decide)
+  ||!exactKeys(body,['decision','note','revision','agreementDigest','delegation'])
+  ||!exactKeys(body.delegation,['executionId','ownerUserId','expiresAt']))
+  reject(400,'Invalid delegated building agreement approval request.');
+ const {decision,note,revision:expected,agreementDigest,delegation:{executionId,ownerUserId,expiresAt}}=body;
+ if(decision!=='approved'||typeof note!=='string'||note.length>3000||note!==note.trim()
+  ||typeof expected!=='string'||!/^[0-9a-f]{64}$/.test(expected)
+  ||typeof agreementDigest!=='string'||!/^[0-9a-f]{64}$/.test(agreementDigest)
+  ||typeof executionId!=='string'||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(executionId)
+  ||!Number.isSafeInteger(ownerUserId)||ownerUserId<=0
+  ||typeof expiresAt!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(expiresAt))
+  reject(400,'Invalid delegated building agreement approval fields.');
+ const expires=Date.parse(expiresAt),current=now(),proof=req.headers?.[DELEGATED_DECISION_PROOF];
+ if(!Number.isSafeInteger(current)||!Number.isFinite(expires)||new Date(expires).toISOString()!==expiresAt
+  ||expires<=current||expires-current>60_000||typeof proof!=='string'||!/^[0-9a-f]{64}$/.test(proof))
+  reject(401,'Delegated building agreement approval authorization is not current.');
+ const computed=crypto.createHmac('sha256',secret)
+  .update(JSON.stringify([DELEGATED_AGREEMENT_VERSION,query.decide,executionId,ownerUserId,expiresAt,expected,decision,note,agreementDigest]))
+  .digest();
+ if(!crypto.timingSafeEqual(Buffer.from(proof,'hex'),computed))reject(401,'Delegated building agreement approval authorization was not verified.');
+ return {requestId:query.decide,decision,note,revision:expected,agreementDigest,expires,marker:{executionId,ownerUserId}};
+}
+function standardAcceptedAgreement(record){
+ const a=record.agreement;
+ if(isGapz(record)||record.ownerOnly||record.decisionAudience==='owner'||record.statusAccessHash||record.requestGroupId
+  ||!a||typeof a!=='object'||Array.isArray(a)
+  ||!['version','signedBy','signedAt'].every(key=>Object.hasOwn(a,key))
+  ||!Object.keys(a).every(key=>['version','signedBy','signedAt','clientClaimedAt','ip'].includes(key))
+  ||a.version!==STANDARD_AGREEMENT_VERSION||typeof a.signedBy!=='string'
+  ||a.signedBy.length<3||a.signedBy.length>120||a.signedBy!==a.signedBy.trim()
+  ||typeof a.signedAt!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(a.signedAt)
+  ||Object.hasOwn(a,'clientClaimedAt')&&(typeof a.clientClaimedAt!=='string'||a.clientClaimedAt.length>40)
+  ||Object.hasOwn(a,'ip')&&(typeof a.ip!=='string'||a.ip.length>60))return false;
+ const time=Date.parse(a.signedAt);
+ return Number.isFinite(time)&&new Date(time).toISOString()===a.signedAt;
+}
 export const attestationRoles=r=>r?.agreement?.version===FLEXIBLE_ATTESTATION_VERSION
   && String(r.agreement.text||'').includes('Administrative attestation by the Secretary or Assistant Secretary')
   ? ['secretary','assistant_secretary'] : ['secretary'];
@@ -49,8 +94,11 @@ export async function dashboardBuilding(req,res,{redis,hasStore,notifyRequester,
  const send=(code,error)=>res.status(code).json({error});
  const q=req.query||{};
  const isDelegated=Object.hasOwn(q,'delegatedDecision');
+ const isDelegatedAgreement=Object.hasOwn(q,'delegatedAgreement');
  try{
-  const delegated=isDelegated?verifiedDelegatedDecision(req,{secret:delegationSecret,backend:delegationBackend,now}):null;
+  if(isDelegated&&isDelegatedAgreement)return send(400,'Choose exactly one delegated building route.');
+  const proofOptions={secret:delegationSecret,backend:delegationBackend,now};
+  const delegated=isDelegatedAgreement?verifiedDelegatedAgreement(req,proofOptions):isDelegated?verifiedDelegatedDecision(req,proofOptions):null;
   let user;
   if(!delegated){
    if(!/^Bearer [a-f0-9]{64}$/i.test(req.headers.authorization||''))return send(401,'Sign in to the Lodge Dashboard.');
@@ -99,7 +147,11 @@ export async function dashboardBuilding(req,res,{redis,hasStore,notifyRequester,
    if(r.status!=='pending')return send(409,'Only an undecided building request can use delegation.');
    if(all.some(item=>item?.delegatedDecision?.executionId===delegated.marker.executionId))
     return send(409,'This delegated execution has already been recorded.');
-   if(r.agreement!==null||isGapz(r)||r.ownerOnly||r.decisionAudience==='owner'||r.statusAccessHash||r.requestGroupId)
+   if(isDelegatedAgreement){
+    if(!standardAcceptedAgreement(r))return send(403,'This agreement requires the owner review workflow.');
+    if(revision(r.agreement)!==delegated.agreementDigest)
+     return send(409,'The accepted agreement changed. Review the current details before approving.');
+   }else if(r.agreement!==null||isGapz(r)||r.ownerOnly||r.decisionAudience==='owner'||r.statusAccessHash||r.requestGroupId)
     return send(403,'This request requires the owner review workflow.');
    // A single durable execution marker is written with the main CAS, before
    // attempting notification. A replay never sends a second decision notice.
@@ -134,7 +186,8 @@ export async function dashboardBuilding(req,res,{redis,hasStore,notifyRequester,
    current.requesterNotified=Boolean(sent);current.requesterNotifiedAt=notifiedAt;
    if(Number(await run(['EVAL',CAS,1,KEY,latest.raw,JSON.stringify(latest.all)]))===1){final=current;break;}
   }
-  if(delegated&&(final.delegatedDecision?.executionId!==delegated.marker.executionId||final.delegatedDecision?.ownerUserId!==delegated.marker.ownerUserId||final.status!==decision))
+  if(delegated&&(final.delegatedDecision?.executionId!==delegated.marker.executionId||final.delegatedDecision?.ownerUserId!==delegated.marker.ownerUserId||final.status!==decision
+   ||(isDelegatedAgreement&&(!standardAcceptedAgreement(final)||revision(final.agreement)!==delegated.agreementDigest))))
    return send(503,'The delegated decision needs verification. Review the saved request before taking further action.');
   return res.status(200).json({ok:true,request:publicRequest(final),...(delegated?{delegatedDecision:delegated.marker}:{})});
  }catch(error){

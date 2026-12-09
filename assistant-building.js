@@ -1,6 +1,6 @@
 import { dbAll, dbGet } from './db.js';
 import { BUILDING_STORE_MAX_VALUE_BYTES } from './building-store.js';
-import { assistantError, digest, ordinaryBuildingDecisionRecord } from './assistant-actions.js';
+import { assistantError, digest, ordinaryBuildingDecisionRecord, standardBuildingAgreementRecord } from './assistant-actions.js';
 
 const string = (value, length = 500) => typeof value === 'string' ? value.slice(0,length) : '';
 const safeTime = value => {
@@ -112,7 +112,9 @@ export async function assistantBuildingReviewSource(id) {
     id:item.id, start:string(item.start,12), end:string(item.end,12),
     label:string(item.org||'Reserved',500), status:status(item.status), allDay:false, source:'reservation',
   }));
-  return {request:projectBuildingRequest(record,filing),reservations,archiveRevision:archive.revision};
+  const standardAgreementDigest=record.status==='pending'&&standardBuildingAgreementRecord(record)
+    ? digest(JSON.stringify(record.agreement)) : null;
+  return {request:projectBuildingRequest(record,filing),reservations,archiveRevision:archive.revision,standardAgreementDigest};
 }
 
 export async function assistantBuildingAlerts() {

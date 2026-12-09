@@ -16,6 +16,7 @@ Before an interface action, verify the current owner account, record, revision, 
 | building.view | Review building requests | standing | View request details without retrieving reusable signature images. |
 | building.decide | Approve or decline building requests | personal | Open the exact current request in the authenticated owner interface for the required decision. Approval uses the saved signature; a building agreement may also require a separate Secretary attestation. |
 | building.decide-ordinary | Decide pending requests without an agreement | approval | With this explicit grant and command execution enabled, execute an exact owner instruction on an eligible request. No new signature is applied. The saved decision and notification evidence are separate. |
+| building.approve-standard-agreement | Approve pending requests with a standard accepted agreement | approval | With this grant and command execution enabled, approve the exact request revision and recorded agreement digest on the owner’s instruction. No new signature or attestation is applied. Custom or private agreements remain in owner review. |
 | calendar.view | View Lodge Calendar | standing | Read the existing calendar. |
 | calendar.manage | Manage Lodge Calendar | approval | Propose exact event additions, changes or removals. |
 | reports.create | Prepare reports | approval | Organize supplied material under existing source and spending limits. Signed report access stays personal. |

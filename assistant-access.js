@@ -4,6 +4,7 @@ import { dbAll, dbGet, dbRun, withTransaction, isUniqueViolation, isDatabaseTran
 import { ASSISTANT_CAPABILITIES, assistantCapability, assistantError, digest, stableJson,
   canonicalAssistantPath, resolveAssistantAction, isAssistantControlRoute, assistantRecordState,
   assertNoAssistantAttestation, assertProposalFeedback, describeAssistantWorkflows, validateOrdinaryBuildingDecision,
+  isDelegatedBuildingAction, validateStandardBuildingAgreementApproval,
   nativeAssistantReviewUrl, supportedAssistantSignatures } from './assistant-actions.js';
 export { ASSISTANT_CAPABILITIES, resolveAssistantAction, isAssistantControlRoute } from './assistant-actions.js';
 
@@ -182,10 +183,12 @@ const requestFingerprint = (row, action, payload, record) => digest(stableJson({
   policyVersion:row.policy_version,actionId:action.id,method:action.method,path:action.path,payload,record }));
 async function checkBodyClaims(action,body,ownerId) {
   if (action.id==='owner.proposals-feedback') assertProposalFeedback(body);
-  if (action.id==='building.decide-ordinary') {
-    validateOrdinaryBuildingDecision(body);
+  if (isDelegatedBuildingAction(action)) {
+    const agreement=action.id==='building.approve-standard-agreement';
+    if(agreement)validateStandardBuildingAgreementApproval(body);else validateOrdinaryBuildingDecision(body);
     const current = await assistantRecordState(action,ownerId);
-    if (body.revision !== current.revision) throw assistantError(409,'This Building Request changed. Reopen its current review.');
+    if (body.revision !== current.revision || agreement && body.agreementDigest !== current.agreementDigest)
+      throw assistantError(409,'This Building Request or its agreement changed. Reopen its current review.');
   }
   const kind=action.recordTable==='meeting_minutes'?'minutes':action.recordTable==='treasury_reports'?'treasury':null;
   const record=kind ? await assistantRecordState(action,ownerId) : null;
@@ -220,9 +223,9 @@ export async function createAssistantRequest(assistant, input) {
   if (!ownKeys(input,['actionId','method','path','body','requestKey','title','files'])) throw assistantError(400, 'Unsupported assistant request fields.');
   const action = resolveAssistantAction(input.method,input.path), body = parse(boundedJson(input.body ?? {})), files = validateFiles(input.files);
   if (action.id !== input.actionId) throw assistantError(400, 'The selected action does not match its exact method and path.');
-  if (action.id==='building.decide-ordinary' && files.length) throw assistantError(400,'This decision does not accept files.');
+  if (isDelegatedBuildingAction(action) && files.length) throw assistantError(400,'This decision does not accept files.');
   checkActionGrant(row,action,{ personalRequest:true });
-  if (action.id==='building.decide-ordinary' && !row.command_execution)
+  if (isDelegatedBuildingAction(action) && !row.command_execution)
     throw assistantError(403,'This Building decision needs enabled command delegation. Open the existing owner decision screen.');
   // A personal proposal describes the document, not a pre-filled signature or
   // consent. The human supplies the actual consent in the existing workflow.
@@ -276,7 +279,7 @@ export async function decideAssistantRequest(ownerId, id, input) {
     const action = resolveAssistantAction(request.method,request.path);
     if (input.decision === 'approve') {
       if (action.mode === 'personal') throw assistantError(403, 'A generic approval cannot execute this personal action. Use its supported exact-document signature workflow or return its owner review for the required confirmation.');
-      if (action.id === 'building.decide-ordinary') throw assistantError(403,'Relay the specific owner instruction for this Building decision, or use the existing owner decision screen.');
+      if (isDelegatedBuildingAction(action)) throw assistantError(403,'Relay the specific owner instruction for this Building decision, or use the existing owner decision screen.');
       checkActionGrant(row,action);
       if (request.policy_version !== row.policy_version || request.record_fingerprint !== await recordFingerprint(action,row)) throw assistantError(409, 'The record or access settings changed. Request a fresh review.');
     }
@@ -373,7 +376,7 @@ export async function authorizeAssistantRequest(req) {
     const freshRow = validService(await dbGet('SELECT * FROM assistant_services WHERE id=? FOR UPDATE',[row.id]));
     checkActionGrant(freshRow,action);
     const authorization = checkInstructionAuthority(request,freshRow);
-    if (action.id === 'building.decide-ordinary' && authorization?.source !== 'owner_delegation')
+    if (isDelegatedBuildingAction(action) && authorization?.source !== 'owner_delegation')
       throw assistantError(403,'This Building decision requires an exact delegated owner instruction.');
     if (freshRow.token_version !== row.token_version || request.policy_version !== freshRow.policy_version
       || request.payload_hash !== payload || request.action_id !== action.id || request.method !== method || request.path !== path) {

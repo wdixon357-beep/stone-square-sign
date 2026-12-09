@@ -11,6 +11,7 @@ export const ASSISTANT_CAPABILITIES = Object.freeze([
   capability('building.view','Review building requests','Building','standing','View request details without retrieving reusable signature images.'),
   capability('building.decide','Approve or decline building requests','Building','personal','Open the exact current request in the authenticated owner interface for the required decision. Approval uses the saved signature; a building agreement may also require a separate Secretary attestation.', ['Records the decision and may notify the requester. Approval uses your saved signature.']),
   capability('building.decide-ordinary','Decide requests that do not require a new agreement signature','Building','approval','Approve or decline one exact pending Building Request with no agreement on a specific owner instruction. Agreements and owner-only records use the existing owner workflow.', ['Saves the decision and can notify the requester and officers. Does not sign a document.']),
+  capability('building.approve-standard-agreement','Approve requests with a standard accepted agreement','Building','approval','Approve one exact pending request on a specific owner instruction, keeping the requester’s accepted standard agreement unchanged. Private, custom and owner-only agreements stay in owner review.', ['Saves approval and can notify the requester and officers. Does not add a signature or attest.']),
   capability('calendar.view','View Lodge Calendar','Calendar','standing','Read the existing calendar.'),
   capability('calendar.manage','Manage Lodge Calendar','Calendar','approval','Propose exact event additions, changes or removals.'),
   capability('reports.create','Prepare reports','Reports','approval','Organize supplied material under existing source and spending limits. Signed report access stays personal.', ['Existing generation charges may apply; no budget increase or automatic retry.']),
@@ -122,6 +123,7 @@ route('GET','/api/building/alerts','building.view',null,'building');
 route('POST','/api/building/requests','building.request',null,'building');
 route('POST','/api/building/requests/:id/decision','building.decide','building','building');
 route('POST','/api/building/requests/:id/delegated-decision','building.decide-ordinary','building','building');
+route('POST','/api/building/requests/:id/delegated-agreement','building.approve-standard-agreement','building','building');
 route('POST','/api/building/requests/:id/attest','owner.building-attest','building','building');
 route('POST','/api/building/requests/:id/file-completed','owner.building-file','building','building');
 route('GET','/api/building/requests/:id/agreement','owner.building-agreement','building','building');
@@ -251,7 +253,7 @@ export function describeAssistantWorkflows({ permissions = [], enabled = false, 
           : 'owner_native_review')
         : !granted.has(action.id) ? 'grant_required'
         : mode === 'standing' ? 'direct'
-        : action.id==='building.decide-ordinary' && !commandExecution ? 'owner_native_review'
+        : isDelegatedBuildingAction(action) && !commandExecution ? 'owner_native_review'
         : commandExecution ? 'exact_instruction' : 'owner_approval';
       const ownerAuthority = ownerRole === 'owner' && !otherOfficeActions.has(action.id);
       const confirmation = ['owner_approval','owner_signature_confirmation','owner_native_review'].includes(access);
@@ -341,6 +343,11 @@ export async function assistantRecordState(action, ownerId, { checkEligibility =
       if (!ordinaryBuildingDecisionRecord(record)) throw assistantError(403,'This Building Request is not eligible for delegated decision. Open its owner review.');
       if (record.status !== 'pending') throw assistantError(409,'Only a pending Building Request can receive a delegated decision.');
     }
+    if (action.id === 'building.approve-standard-agreement' && checkEligibility) {
+      if (!standardBuildingAgreementRecord(record)) throw assistantError(403,'This agreement requires the existing owner review.');
+      if (record.status !== 'pending') throw assistantError(409,'Only a pending Building Request can receive a delegated approval.');
+      state.agreementDigest=digest(JSON.stringify(record.agreement));
+    }
     if (action.id === 'owner.building-file') state.filing = await tableExists('building_workflow_records') ?
       await dbGet('SELECT filed_revision,filed_at,filed_by_user_id FROM building_workflow_records WHERE request_id=?',[record.id]) || null : null;
     return state;
@@ -364,10 +371,38 @@ export async function assistantRecordState(action, ownerId, { checkEligibility =
 }
 
 export function ordinaryBuildingDecisionRecord(record) {
-  return !!record && record.agreement === null
+  return delegableBuildingRequest(record) && record.agreement === null;
+}
+
+function delegableBuildingRequest(record) {
+  return !!record
     && record.decisionAudience !== 'owner' && !record.ownerOnly
     && !record.statusAccessHash && !record.requestGroupId && !record.delegatedDecision
     && String(record.org || '').trim() !== 'Zeta Phi Beta Sorority, Incorporated, Gamma Alpha Rho Zeta Chapter';
+}
+
+export function standardBuildingAgreementRecord(record) {
+  if(!delegableBuildingRequest(record))return false;
+  const a=record.agreement;
+  if(!a||typeof a!=='object'||Array.isArray(a)||!['version','signedBy','signedAt'].every(k=>Object.hasOwn(a,k))
+    ||Object.keys(a).some(k=>!['version','signedBy','signedAt','clientClaimedAt','ip'].includes(k))
+    ||a.version!=='2026-08-v1'||typeof a.signedBy!=='string'||a.signedBy!==a.signedBy.trim()||a.signedBy.length<3||a.signedBy.length>120
+    ||typeof a.signedAt!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(a.signedAt)
+    ||!Number.isFinite(Date.parse(a.signedAt))||new Date(a.signedAt).toISOString()!==a.signedAt)return false;
+  return [['clientClaimedAt',40],['ip',60]].every(([k,n])=>!Object.hasOwn(a,k)||(typeof a[k]==='string'&&a[k].length<=n));
+}
+
+export function isDelegatedBuildingAction(action) {
+  return ['building.decide-ordinary','building.approve-standard-agreement'].includes(action?.id);
+}
+
+export function validateStandardBuildingAgreementApproval(body) {
+  if(!body||Object.keys(body).length!==4||body.decision!=='approved'
+    ||typeof body.agreementDigest!=='string'||!/^([a-f0-9]{64})$/.test(body.agreementDigest)
+    ||!['decision','note','revision','agreementDigest'].every(k=>Object.hasOwn(body,k))) {
+    throw assistantError(400,'Provide the exact recorded agreement digest and approval fields. This route does not sign or decline.');
+  }
+  validateOrdinaryBuildingDecision({decision:body.decision,note:body.note,revision:body.revision});
 }
 
 export function validateOrdinaryBuildingDecision(body) {
