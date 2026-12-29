@@ -3350,7 +3350,21 @@ $('dispensationsMenuCard').addEventListener('click', () => showWorkspaceSection(
 $('proposeMenuCard')?.addEventListener('click', () => showWorkspaceSection('proposals'));
 $('duesNav').addEventListener('click', () => showWorkspaceSection('dues'));
 $('duesMenuCard').addEventListener('click', () => showWorkspaceSection('dues'));
-$('duesDetailClose').addEventListener('click', () => { $('duesDetailPanel').classList.add('hidden'); state.duesDetailRosterId = null; });
+const closeDuesDetail = () => {
+  $('duesDetailPanel').classList.add('hidden');
+  $('duesDetailMessage').textContent = '';
+  state.duesDetailRosterId = null;
+};
+$('duesDetailClose').addEventListener('click', closeDuesDetail);
+$('duesMethodFilter').addEventListener('change', () => {
+  closeDuesDetail();
+  renderDuesRows();
+});
+$('duesMethodReset').addEventListener('click', () => {
+  $('duesMethodFilter').value = '';
+  renderDuesRows();
+  $('duesMethodFilter').focus();
+});
 $('duesRefresh').addEventListener('click', () => renderDues(true));
 $('duesExportPdf').addEventListener('click', () => exportDuesLedger('pdf'));
 $('duesExportExcel').addEventListener('click', () => exportDuesLedger('xlsx'));
@@ -5072,15 +5086,18 @@ const renderDuesDetail = (rosterId, { focus = false } = {}) => {
           event.preventDefault();
           if (!form.reportValidity()) return;
           const submit = form.querySelector('[type="submit"]'); submit.disabled = true;
-          setMessage($('duesDetailMessage'), 'Recording the correction…');
+          const correctionMessage = () => state.duesDetailRosterId === row.rosterId
+            ? $('duesDetailMessage') : $('duesCorrectionNotice');
+          setMessage($('duesCorrectionNotice'), '');
+          setMessage(correctionMessage(), 'Recording the correction…');
           try {
             await apiFetch(`/api/dues/adjustments/${payment.adjustmentId}/reverse`, { method: 'POST', body: JSON.stringify({ reason: form.elements.reason.value.trim() }) });
             state.duesLoaded = false;
             await renderDues(true);
             const refreshed = state.duesLedger?.rows.find(item => item.rosterId === row.rosterId);
             if (!refreshed || !duesEntryReversed(refreshed, payment)) throw new Error('The correction was submitted, but its refreshed ledger entry could not be verified. Refresh the ledger before trying again.');
-            setMessage($('duesDetailMessage'), `Correction recorded. ${row.name}'s balance is now ${money(refreshed.remainingCents)}.`);
-          } catch (error) { setMessage($('duesDetailMessage'), `${error.message} Refresh the ledger and check the activity before trying again.`, true); submit.disabled = false; }
+            setMessage(correctionMessage(), `Correction recorded. ${row.name}'s balance is now ${money(refreshed.remainingCents)}.`);
+          } catch (error) { setMessage(correctionMessage(), `${error.message} Refresh the ledger and check the activity before trying again.`, true); submit.disabled = false; }
         });
         card.append(form);
         form.elements.reason.focus();
@@ -5093,8 +5110,65 @@ const renderDuesDetail = (rosterId, { focus = false } = {}) => {
   if (focus) panel.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
 };
 
+// Classify payments, not balances. A credit or correction is not a payment method.
+const duesMethodNames = ['Cash', 'Check', 'Zeffy', 'Money Order', 'Bank Transfer', 'Other'];
+const duesPaymentMethods = (payments = []) => {
+  const reversed = new Set(payments.map(p => p.reversesAdjustmentId).filter(id => id != null));
+  const methods = new Set();
+  for (const p of payments) {
+    if (!(p.amountCents > 0) || p.reversesAdjustmentId != null || reversed.has(p.adjustmentId)) continue;
+    const type = (p.transactionType || '').trim().toLowerCase();
+    if (type && type !== 'payment') continue;
+    if (p.campaign === 'annual' || p.campaign === 'custom') {
+      methods.add('Zeffy');
+    } else if (p.campaign === 'manual') {
+      const method = (p.paymentMethod || '').trim().toLowerCase();
+      methods.add(duesMethodNames.find(name => name !== 'Zeffy' && name.toLowerCase() === method) || 'Other');
+    }
+  }
+  return methods.size ? duesMethodNames.filter(name => methods.has(name)) : ['No Payments'];
+};
+
+const renderDuesRows = () => {
+  const ledger = state.duesLedger;
+  if (!ledger || !can('dues.ledger')) return;
+  const filter = $('duesMethodFilter').value;
+  const rows = $('duesRows');
+  rows.replaceChildren();
+  let detailVisible = false;
+  for (const r of ledger.rows) {
+    const methods = duesPaymentMethods(r.payments);
+    if (filter && !methods.includes(filter)) continue;
+    if (r.rosterId === state.duesDetailRosterId) detailVisible = true;
+    const el = document.createElement('tr');
+    const status = ['paid', 'partial', 'unpaid'].includes(r.status) ? r.status : 'unknown';
+    el.className = `dues-ledger-row dues-${status}`;
+    el.setAttribute('role', 'row');
+    const paymentCount = r.payments?.length || 0;
+    const paymentNote = paymentCount ? `${paymentCount} ${paymentCount === 1 ? 'entry' : 'entries'} recorded` : 'No activity recorded';
+    const balanceNote = r.creditCents ? `<span class="dues-cell-note">${escapeMarkup(money(r.creditCents))} credit</span>` : '';
+    const statusLabel = { paid: 'Paid In Full', partial: 'Partially Paid', unpaid: 'Unpaid', unknown: 'Check Status' }[status];
+    el.innerHTML = `<td role="cell" data-label="Brother" class="dues-member-cell"><strong>${escapeMarkup(r.name)}</strong><span class="dues-cell-note">${paymentNote}</span><button class="dues-activity-button" type="button" aria-label="View dues activity for ${escapeMarkup(r.name)}">View Activity</button></td>
+      <td role="cell" data-label="Dues Assessed" class="dues-money">${escapeMarkup(money(r.assessedCents))}</td>
+      <td role="cell" data-label="Paid To Date" class="dues-money">${escapeMarkup(money(r.paidCents))}</td>
+      <td role="cell" data-label="Balance Due" class="dues-money dues-balance">${escapeMarkup(money(r.remainingCents))}${balanceNote}</td>
+      <td role="cell" data-label="Status"><span class="dues-status dues-status-${status}">${statusLabel}</span></td>
+      <td role="cell" data-label="Payment Method" class="dues-method">${escapeMarkup(methods.join(', '))}</td>
+      <td role="cell" data-label="Last Activity" class="dues-last-payment">${escapeMarkup(duesDate(r.lastPaymentISO))}</td>`;
+    el.querySelector('.dues-activity-button').addEventListener('click', () => renderDuesDetail(r.rosterId, { focus: true }));
+    rows.append(el);
+  }
+  if (!detailVisible && state.duesDetailRosterId != null) closeDuesDetail();
+  const shown = rows.childElementCount;
+  $('duesLedgerFrame').classList.toggle('hidden', shown === 0);
+  $('duesMethodReset').disabled = !filter;
+  $('duesMethodCount').textContent = shown
+    ? `Showing ${shown} of ${ledger.rows.length} ${ledger.rows.length === 1 ? 'Brother' : 'Brothers'}`
+    : filter ? 'No Brothers match this filter.' : 'No Brothers are listed.';
+};
+
 const renderDues = async (force = false) => {
-  if (state.duesLoading) return;
+  if (state.duesLoading || !can('dues.ledger')) return;
   if (state.duesLoaded && !force) return;
   state.duesLoading = true;
   setMessage($('duesMessage'), 'Reading payments from Zeffy…');
@@ -5114,8 +5188,6 @@ const renderDues = async (force = false) => {
       stale.classList.remove('hidden');
     } else stale.classList.add('hidden');
 
-    const rows = $('duesRows');
-    rows.replaceChildren();
     const brotherSelect = $('duesAdjustmentBrother');
     if (brotherSelect && canManageDues()) {
       const selected = brotherSelect.value || (duesSubmissionPayload ? String(JSON.parse(duesSubmissionPayload).rosterId) : '');
@@ -5123,24 +5195,7 @@ const renderDues = async (force = false) => {
       [...led.rows].sort((a,b)=>a.name.localeCompare(b.name)).forEach(row => brotherSelect.add(new Option(row.name, String(row.rosterId))));
       brotherSelect.value = selected;
     }
-    for (const r of led.rows) {
-      const el = document.createElement('tr');
-      const status = ['paid', 'partial', 'unpaid'].includes(r.status) ? r.status : 'unknown';
-      el.className = `dues-ledger-row dues-${status}`;
-      el.setAttribute('role', 'row');
-      const paymentCount = r.payments?.length || 0;
-      const paymentNote = paymentCount ? `${paymentCount} ${paymentCount === 1 ? 'entry' : 'entries'} recorded` : 'No activity recorded';
-      const balanceNote = r.creditCents ? `<span class="dues-cell-note">${escapeMarkup(money(r.creditCents))} credit</span>` : '';
-      const statusLabel = { paid: 'Paid In Full', partial: 'Partially Paid', unpaid: 'Unpaid', unknown: 'Check Status' }[status];
-      el.innerHTML = `<td role="cell" data-label="Brother" class="dues-member-cell"><strong>${escapeMarkup(r.name)}</strong><span class="dues-cell-note">${paymentNote}</span><button class="dues-activity-button" type="button" aria-label="View dues activity for ${escapeMarkup(r.name)}">View Activity</button></td>
-        <td role="cell" data-label="Dues Assessed" class="dues-money">${escapeMarkup(money(r.assessedCents))}</td>
-        <td role="cell" data-label="Paid To Date" class="dues-money">${escapeMarkup(money(r.paidCents))}</td>
-        <td role="cell" data-label="Balance Due" class="dues-money dues-balance">${escapeMarkup(money(r.remainingCents))}${balanceNote}</td>
-        <td role="cell" data-label="Status"><span class="dues-status dues-status-${status}">${statusLabel}</span></td>
-        <td role="cell" data-label="Last Activity" class="dues-last-payment">${escapeMarkup(duesDate(r.lastPaymentISO))}</td>`;
-      el.querySelector('.dues-activity-button').addEventListener('click', () => renderDuesDetail(r.rosterId, { focus: true }));
-      rows.append(el);
-    }
+    renderDuesRows();
     if (state.duesDetailRosterId != null) renderDuesDetail(state.duesDetailRosterId);
 
     const panel = $('duesUnmatchedPanel');

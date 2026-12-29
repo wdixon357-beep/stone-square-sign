@@ -470,13 +470,20 @@ input:focus, select:focus, textarea:focus { border-color: var(--gold); box-shado
 }
 
 /* The full dues ledger is a financial table on desktop and paired columns on smaller screens. */
+.dues-method-controls { width: 270px; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; max-width: 100%; }
+.dues-method-controls label { display: grid; flex: 1 1 160px; gap: 5px; min-width: 0; }
+.dues-method-controls select { height: 46px; padding-block: 0; font-size: 16px; font-weight: 500; }
+.dues-method-controls button { min-height: 46px; }
+.dues-method-controls button:disabled { opacity: .55; cursor: default; }
+#duesMethodCount { margin: 12px 0 8px; font-variant-numeric: tabular-nums; }
+.dues-ledger-table .dues-method { font-weight: 600; line-height: 1.5; }
 .dues-ledger-frame { overflow: hidden; border: 1px solid #d7dfe3; border-radius: 15px; background: #fff; box-shadow: 0 10px 28px rgba(7,27,47,.06); }
 .dues-ledger-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
 .dues-ledger-table th { padding: 16px 13px; background: linear-gradient(110deg, var(--navy), var(--navy-2)); color: #fff; font-size: 10px; font-weight: 800; letter-spacing: .11em; text-align: left; text-transform: uppercase; }
-.dues-ledger-table th:first-child { width: 28%; padding-left: 19px; }
-.dues-ledger-table th:nth-child(2), .dues-ledger-table th:nth-child(3), .dues-ledger-table th:nth-child(4) { width: 14%; text-align: right; }
-.dues-ledger-table th:nth-child(5) { width: 15%; }
-.dues-ledger-table th:nth-child(6) { width: 15%; }
+.dues-ledger-table th:first-child { width: 22%; padding-left: 19px; }
+.dues-ledger-table th:nth-child(2), .dues-ledger-table th:nth-child(3), .dues-ledger-table th:nth-child(4) { width: 12%; text-align: right; }
+.dues-ledger-table th:nth-child(5) { width: 14%; }
+.dues-ledger-table th:nth-child(6) { width: 14%; }
 .dues-ledger-table td { padding: 17px 13px; border-bottom: 1px solid #e8ecee; color: var(--ink); font-size: 12px; vertical-align: middle; overflow-wrap: anywhere; }
 .dues-ledger-table td:first-child { padding-left: 15px; border-left: 4px solid var(--muted); }
 .dues-ledger-table .dues-paid td:first-child { border-left-color: var(--green); }
@@ -496,6 +503,10 @@ input:focus, select:focus, textarea:focus { border-color: var(--gold); box-shado
 .dues-status-partial { color: #80510d; background: #fbf1d8; }
 .dues-status-unpaid { color: #96362c; background: #fbeae6; }
 .dues-status-unknown { color: #505d67; background: #eaf0f3; }
+@media (min-width: 1101px) and (max-width: 1300px) {
+  .dues-ledger-table th, .dues-ledger-table td { padding-inline: 7px; }
+  .dues-ledger-table .dues-last-payment { white-space: normal; }
+}
 @media (max-width: 1100px) {
   .dues-ledger-table, .dues-ledger-table tbody { display: block; }
   .dues-ledger-table thead { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
@@ -508,7 +519,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--gold); box-shado
   .dues-ledger-table td, .dues-ledger-table td:first-child { display: block; min-width: 0; padding: 10px 13px; border: 0; text-align: left; white-space: normal; }
   .dues-ledger-table td:first-child { grid-column: 1 / -1; padding: 15px 13px 12px; border-bottom: 1px solid #e8ecee; }
   .dues-ledger-table td:nth-child(2), .dues-ledger-table td:nth-child(3), .dues-ledger-table td:nth-child(4) { grid-column: span 2; }
-  .dues-ledger-table td:nth-child(5), .dues-ledger-table td:nth-child(6) { grid-column: span 3; border-top: 1px solid #e8ecee; }
+  .dues-ledger-table td:nth-child(5), .dues-ledger-table td:nth-child(7) { grid-column: span 3; border-top: 1px solid #e8ecee; }
+  .dues-ledger-table td.dues-method { grid-column: 1 / -1; border-top: 1px solid #e8ecee; }
+  .dues-ledger-table td.dues-last-payment { grid-row: 3; grid-column: 4 / -1; white-space: normal; }
   .dues-ledger-table td:not(:first-child)::before { content: attr(data-label); display: block; margin-bottom: 4px; color: var(--muted); font-size: 9px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
   .dues-ledger-table .dues-money { text-align: left; }
 }
@@ -516,6 +529,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--gold); box-shado
 @media (max-width: 390px) { .dues-ledger-table td { padding-inline: 8px; } .dues-ledger-table td:not(:first-child)::before { font-size: 8px; letter-spacing: .04em; } }
 @media (max-width: 360px) {
   .dues-ledger-table td:nth-child(2), .dues-ledger-table td:nth-child(3) { grid-column: span 3; }
+  .dues-ledger-table td.dues-last-payment { grid-row: 4; }
   .dues-ledger-table td:nth-child(4) { grid-column: 1 / -1; border-top: 1px solid #e8ecee; }
 }
 #duesSection .dues-head-actions { display: flex; flex: 0 1 auto; flex-wrap: wrap; gap: 8px; }

@@ -4090,8 +4090,11 @@ struct DuesView: View {
     @State private var exportNotice: String?
     @State private var exportFailed = false
 
-    private let moneyColumnWidth: CGFloat = 108
-    private let statusColumnWidth: CGFloat = 94
+    @State private var methodFilter: DuesMethodFilter = .all
+
+    private let moneyColumnWidth: CGFloat = 94
+    private let statusColumnWidth: CGFloat = 76
+    private let methodColumnWidth: CGFloat = 124
     private let activityColumnWidth: CGFloat = 150
 
     private enum DuesExportFormat: String {
@@ -4170,10 +4173,17 @@ struct DuesView: View {
                         Text("Brothers needing attention appear first. Open a Brother's activity to review each payment and correct a manual entry.")
                             .font(.system(size: 13)).foregroundStyle(.secondary)
                     }
-                    if available.size.width >= 850 {
-                        duesTable(ledger.rows)
+                    let visibleRows = ledger.rows.filter(methodFilter.matches)
+                    paymentMethodControls(shown: visibleRows.count, total: ledger.rows.count)
+                    if visibleRows.isEmpty {
+                        Text(methodFilter == .all ? "No members are listed in the ledger." : "No members match this payment method.")
+                            .foregroundStyle(.secondary)
+                            .padding().frame(maxWidth: .infinity)
+                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                    } else if available.size.width >= 950 {
+                        duesTable(visibleRows)
                     } else {
-                        duesCompactRows(ledger.rows)
+                        duesCompactRows(visibleRows)
                     }
 
                     if !ledger.unmatched.isEmpty {
@@ -4274,15 +4284,37 @@ struct DuesView: View {
         return LodgeCalendarDates.displayDate(String(date.prefix(10)))
     }
 
+    private func paymentMethodControls(shown: Int, total: Int) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                Picker("Payment Method", selection: $methodFilter) {
+                    ForEach(DuesMethodFilter.allCases, id: \.self) { method in
+                        Text(method.rawValue).tag(method)
+                    }
+                }
+                .pickerStyle(.menu)
+                .fixedSize()
+                Button("Reset") { methodFilter = .all }
+                    .disabled(methodFilter == .all)
+                    .accessibilityLabel("Reset payment method filter")
+            }
+            Text("Showing \(shown) of \(total) members. Totals and downloads include the full ledger.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func duesTable(_ rows: [DuesRow]) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Text("Brother").frame(maxWidth: .infinity, alignment: .leading)
                 Text("Dues Assessed").frame(width: moneyColumnWidth, alignment: .trailing)
                 Text("Paid To Date").frame(width: moneyColumnWidth, alignment: .trailing)
                 Text("Balance Due").frame(width: moneyColumnWidth, alignment: .trailing)
+                Text("Payment Method").frame(width: methodColumnWidth, alignment: .leading)
                 Text("Status").frame(width: statusColumnWidth, alignment: .leading)
                 Text("Last Activity").frame(width: activityColumnWidth, alignment: .leading)
+                Color.clear.frame(width: 10, height: 1)
             }
             .font(.caption2.weight(.bold))
             .tracking(0.7)
@@ -4293,7 +4325,7 @@ struct DuesView: View {
 
             ForEach(rows) { row in
                 Button { activityRow = row } label: {
-                HStack(alignment: .center, spacing: 12) {
+                HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(row.name).font(.callout.weight(.semibold)).lineLimit(2)
                         if row.creditCents > 0 {
@@ -4305,6 +4337,10 @@ struct DuesView: View {
                     amountCell(row.assessedCents).frame(width: moneyColumnWidth, alignment: .trailing)
                     amountCell(row.paidCents).frame(width: moneyColumnWidth, alignment: .trailing)
                     amountCell(row.remainingCents).frame(width: moneyColumnWidth, alignment: .trailing)
+                    Text(row.paymentMethodLabel)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(width: methodColumnWidth, alignment: .leading)
                     Text(statusLabel(row.status))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(tint(row.status))
@@ -4313,7 +4349,7 @@ struct DuesView: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .lineLimit(1).minimumScaleFactor(0.8)
                         .frame(width: activityColumnWidth, alignment: .leading)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).frame(width: 10)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 16)
@@ -4346,6 +4382,8 @@ struct DuesView: View {
                         compactAmount("Paid To Date", row.paidCents)
                         compactAmount("Balance Due", row.remainingCents)
                     }
+                    Text("Payment Method: \(row.paymentMethodLabel)")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
                     Text("Last activity: \(lastActivity(row))\(row.creditCents > 0 ? " · \(lodgeMoney(row.creditCents)) credit" : "")")
                         .font(.caption).foregroundStyle(.secondary)
                     Label("View Payment Activity", systemImage: "arrow.right")
@@ -4357,6 +4395,8 @@ struct DuesView: View {
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
                 }
                 .buttonStyle(.plain)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(duesAccessibility(row)). View Payment Activity")
             }
         }
     }
@@ -4369,7 +4409,7 @@ struct DuesView: View {
 
     private func duesAccessibility(_ row: DuesRow) -> String {
         let credit = row.creditCents > 0 ? ", credit \(lodgeMoney(row.creditCents))" : ""
-        return "\(row.name), dues assessed \(lodgeMoney(row.assessedCents)), paid to date \(lodgeMoney(row.paidCents)), balance due \(lodgeMoney(row.remainingCents)), \(statusLabel(row.status)), last activity \(lastActivity(row))\(credit)"
+        return "\(row.name), dues assessed \(lodgeMoney(row.assessedCents)), paid to date \(lodgeMoney(row.paidCents)), balance due \(lodgeMoney(row.remainingCents)), payment method \(row.paymentMethodLabel), \(statusLabel(row.status)), last activity \(lastActivity(row))\(credit)"
     }
 
     private func compactAmount(_ label: String, _ cents: Int) -> some View {

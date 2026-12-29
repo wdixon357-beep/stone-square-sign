@@ -440,15 +440,38 @@
             </section>
 
             <section class="records">
-              <div class="records-head"><div><p class="eyebrow">BY BROTHER</p><h2>Member Balances</h2><p class="helper">Brothers needing attention appear first. Open a Brother's activity to review each payment and correct a manual entry.</p></div></div>
-              <div class="dues-ledger-frame">
+              <div class="records-head">
+                <div>
+                  <p class="eyebrow">BY BROTHER</p>
+                  <h2>Member Balances</h2>
+                  <p class="helper">Select a method to see who used it. Totals and downloads cover the full ledger.</p>
+                </div>
+                <div class="dues-method-controls">
+                  <label for="duesMethodFilter">Payment Method
+                    <select id="duesMethodFilter" aria-controls="duesRows">
+                      <option value="">All Methods</option>
+                      <option>Cash</option>
+                      <option>Check</option>
+                      <option>Zeffy</option>
+                      <option>Money Order</option>
+                      <option>Bank Transfer</option>
+                      <option>Other</option>
+                      <option>No Payments</option>
+                    </select>
+                  </label>
+                  <button type="button" class="secondary" id="duesMethodReset" disabled>Reset</button>
+                </div>
+              </div>
+              <p id="duesMethodCount" class="helper" role="status"></p>
+              <div class="dues-ledger-frame" id="duesLedgerFrame">
                 <table class="dues-ledger-table" role="table">
-                  <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Brother</th><th scope="col" role="columnheader">Dues Assessed</th><th scope="col" role="columnheader">Paid To Date</th><th scope="col" role="columnheader">Balance Due</th><th scope="col" role="columnheader">Status</th><th scope="col" role="columnheader">Last Activity</th></tr></thead>
+                  <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Brother</th><th scope="col" role="columnheader">Dues Assessed</th><th scope="col" role="columnheader">Paid To Date</th><th scope="col" role="columnheader">Balance Due</th><th scope="col" role="columnheader">Status</th><th scope="col" role="columnheader">Payment Method</th><th scope="col" role="columnheader">Last Activity</th></tr></thead>
                   <tbody id="duesRows" role="rowgroup"></tbody>
                 </table>
               </div>
             </section>
 
+            <div id="duesCorrectionNotice" class="message" role="status"></div>
             <section id="duesDetailPanel" class="panel dues-detail-panel hidden" aria-live="polite" aria-label="Brother dues activity">
               <div class="panel-title"><div><p class="eyebrow">PAYMENT HISTORY</p><h2 id="duesDetailName">Brother's Dues Activity</h2><p id="duesDetailSummary" class="helper"></p><p class="helper">Zeffy payments are shown for review. Lodge entries can be corrected here by authorized officers.</p></div><button id="duesDetailClose" class="secondary" type="button">Close Activity</button></div>
               <div id="duesDetailPayments" class="dues-payment-list"></div>

@@ -369,6 +369,53 @@ struct DuesRow: Codable, Identifiable, Hashable {
     let lastPaymentISO: String?
 }
 
+enum DuesMethodFilter: String, CaseIterable {
+    case all = "All Methods"
+    case cash = "Cash"
+    case check = "Check"
+    case zeffy = "Zeffy"
+    case moneyOrder = "Money Order"
+    case bankTransfer = "Bank Transfer"
+    case other = "Other"
+    case noPayments = "No Payments"
+
+    func matches(_ row: DuesRow) -> Bool {
+        self == .all || row.paymentMethods.contains(self)
+    }
+}
+
+extension DuesRow {
+    // Read the history without changing it. Reversals can precede their originals.
+    var paymentMethods: [DuesMethodFilter] {
+        let reversed = Set(payments.compactMap(\.reversesAdjustmentId))
+        var methods = Set<DuesMethodFilter>()
+        for entry in payments {
+            guard entry.amountCents > 0, entry.reversesAdjustmentId == nil else { continue }
+            if let id = entry.adjustmentId, reversed.contains(id) { continue }
+            let type = entry.transactionType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            guard type.isEmpty || type == "payment" else { continue }
+            switch entry.campaign {
+            case "annual", "custom":
+                methods.insert(.zeffy)
+            case "manual":
+                switch entry.paymentMethod?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                case "cash": methods.insert(.cash)
+                case "check": methods.insert(.check)
+                case "money order": methods.insert(.moneyOrder)
+                case "bank transfer": methods.insert(.bankTransfer)
+                default: methods.insert(.other)
+                }
+            default: continue
+            }
+        }
+        return methods.isEmpty ? [.noPayments] : DuesMethodFilter.allCases.filter(methods.contains)
+    }
+
+    var paymentMethodLabel: String {
+        paymentMethods.map(\.rawValue).joined(separator: ", ")
+    }
+}
+
 struct DuesUnmatched: Codable, Identifiable, Hashable {
     var id: String { "\(dateISO)-\(buyerEmail)-\(amountCents)" }
     let dateISO: String
