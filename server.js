@@ -47,7 +47,7 @@ import { databaseQuotaResponse } from './service-availability.js';
 import { mountCorrespondenceRoutes } from './correspondence.js';
 import { createDispensationSubmissions, initDispensationSubmissionSchema } from './dispensation-submissions.js';
 import { createDispensationMissiveDrafts, initDispensationMissiveDraftSchema } from './dispensation-missive-drafts.js';
-import { mountMemberFeatures } from './member-features.js';
+import { mountMemberFeatures, canChangeZeffyYear } from './member-features.js';
 import { initSignaturePolicySchema, signatureProfilePolicyForUser, assertApprovedSignature } from './signature-policy.js';
 import { initMinutesSignatureRevisionSchema, createMinutesSignatureRevisions } from './minutes-signature-revisions.js';
 import { initAssistantSchema, mountAssistantRoutes, assertAssistantRecordUnchanged } from './assistant-access.js';
@@ -1896,7 +1896,8 @@ app.get('/api/dues', requireAuth, requireDuesAccess, async (req, res, next) => {
         configured: false,
       });
     }
-    const ledger = await buildDuesLedger();
+    const ledger = await buildDuesLedger({ includeAssignments: canChangeZeffyYear(req) });
+    res.setHeader('Cache-Control', 'private, no-store');
     await addAudit({
       userId: req.user.id,
       action: 'dues_viewed',

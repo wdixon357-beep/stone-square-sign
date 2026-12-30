@@ -342,6 +342,7 @@ enum AppSection: Hashable { case museAssistant, myAttestations, activity, approv
 // no locked door is dangled in front of a viewer.
 
 struct DuesPayment: Codable, Hashable {
+    var externalId: String? = nil
     let dateISO: String
     let amountCents: Int
     let campaign: String
@@ -435,11 +436,72 @@ struct DuesTotals: Codable, Hashable {
     let unpaidCount: Int
 }
 
+struct ZeffyDuesPayment: Codable, Identifiable, Equatable {
+    let externalId: String
+    let rosterId: Int
+    let name: String
+    let dateISO: String
+    let amountCents: Int
+    let campaign: String
+    let originalYear: String
+    let assignedYear: String
+    let revision: Int
+    var id: String { externalId }
+
+    static let years = (2000...2099).map { "\($0)-\($0 + 1)" }
+
+    func suggestedYear(for ledgerYear: String) -> String {
+        if assignedYear != originalYear, Self.years.contains(originalYear) { return originalYear }
+        if let index = Self.years.firstIndex(of: ledgerYear), index > 0,
+           Self.years[index - 1] != assignedYear { return Self.years[index - 1] }
+        return ledgerYear != assignedYear && Self.years.contains(ledgerYear) ? ledgerYear : ""
+    }
+
+    var displayDate: String {
+        guard let date = LodgeDateTime.formatter("yyyy-MM-dd").date(from: String(dateISO.prefix(10))) else { return dateISO }
+        return LodgeDateTime.formatter("EEEE, MMMM d, yyyy").string(from: date)
+    }
+}
+
+struct ZeffyYearChange: Encodable {
+    let externalId: String
+    let rosterId: Int
+    let dateISO: String
+    let amountCents: Int
+    let revision: Int
+    let fromYear: String
+    let toYear: String
+    let reason: String
+    let clientSubmissionId = UUID().uuidString
+
+    init?(payment: ZeffyDuesPayment, toYear: String, reason: String) {
+        let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ZeffyDuesPayment.years.contains(toYear), toYear != payment.assignedYear,
+              (5...500).contains(trimmed.utf16.count) else { return nil }
+        externalId = payment.externalId
+        rosterId = payment.rosterId
+        dateISO = payment.dateISO
+        amountCents = payment.amountCents
+        revision = payment.revision
+        fromYear = payment.assignedYear
+        self.toYear = toYear
+        self.reason = trimmed
+    }
+
+    func verified(in ledger: DuesLedger?) -> Bool {
+        ledger?.zeffyPayments?.contains {
+            $0.externalId == externalId && $0.rosterId == rosterId && $0.dateISO == dateISO
+                && $0.amountCents == amountCents && $0.assignedYear == toYear && $0.revision > revision
+        } == true
+    }
+}
+
 struct DuesLedger: Codable {
     let duesYear: String
     let rateCents: Int
     let rows: [DuesRow]
     let unmatched: [DuesUnmatched]
+    let zeffyPayments: [ZeffyDuesPayment]?
     let staleCampaign: DuesStaleCampaign?
     let totals: DuesTotals
 }

@@ -401,6 +401,7 @@
                 <p id="duesYearLine">Reconciled live against the Lodge&rsquo;s Zeffy campaigns.</p>
               </div>
               <div class="dues-head-actions">
+                <button id="duesYearOpen" class="secondary dues-manage-only hidden" type="button" aria-haspopup="dialog" disabled>Change Zeffy Payment Year</button>
                 <button id="duesRefresh" class="secondary" type="button">Refresh</button>
                 <button id="duesExportPdf" class="secondary" type="button">Download PDF</button>
                 <button id="duesExportExcel" class="secondary" type="button">Download Excel</button>
@@ -601,6 +602,35 @@
             <p id="proposalReviewMessage" class="message" role="status"></p>
             <div id="proposalReviewList" class="list"></div>
           </section>
+        </div>
+      </section>
+
+      <section id="duesYearModal" class="modal hidden" aria-hidden="true" aria-modal="true" role="dialog" aria-labelledby="duesYearTitle">
+        <div class="modal-body">
+          <button id="duesYearClose" class="modal-close" type="button" aria-label="Close year correction">&times;</button>
+          <p class="eyebrow">ZEFFY PAYMENTS</p>
+          <h2 id="duesYearTitle">Change Masonic Year</h2>
+          <p>Choose which year receives the dues credit. The original payment stays in Zeffy.</p>
+          <form id="duesYearForm">
+            <label>Matched payment<select id="duesYearPayment" required></select></label>
+            <fieldset id="duesYearFields" class="hidden" disabled>
+              <div class="dues-year-review">
+                <div class="dues-payment-main"><strong id="duesYearName"></strong><b id="duesYearAmount"></b></div>
+                <span id="duesYearSource"></span>
+                <span id="duesYearReference"></span>
+                <strong id="duesYearCurrent"></strong>
+              </div>
+              <label>Apply payment to<select id="duesYearTarget" required></select></label>
+              <label>Reason for the change<textarea id="duesYearReason" rows="2" required minlength="5" maxlength="500" placeholder="Explain why the credit belongs in this year"></textarea></label>
+              <label class="dues-confirm-label"><input id="duesYearConfirmed" type="checkbox" required><span id="duesYearConfirmation"></span></label>
+            </fieldset>
+            <p id="duesYearMessage" class="message" role="status"></p>
+            <div class="dues-reverse-actions">
+              <button type="button" id="duesYearCancel" class="secondary">Cancel</button>
+              <button type="button" id="duesYearReload" class="secondary hidden">Refresh Payments</button>
+              <button type="submit" id="duesYearSubmit" class="primary" disabled>Confirm Year Change</button>
+            </div>
+          </form>
         </div>
       </section>
 

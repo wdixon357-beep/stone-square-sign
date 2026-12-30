@@ -1010,6 +1010,26 @@ summary { min-height: 44px; display: flex; align-items: center; }
 .dues-payment-main b { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .dues-source { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; font-weight: 700; }
 .dues-payment > p { margin: 9px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+#duesYearModal { z-index: 60; grid-template-columns: minmax(0, 1fr); }
+#duesYearModal .modal-body { width: min(550px, 100%); }
+#duesYearForm, #duesYearFields { display: grid; gap: 15px; min-width: 0; padding: 0; border: 0; margin: 0; }
+#duesYearForm { margin-top: 18px; }
+#duesYearForm label { display: grid; min-width: 0; gap: 7px; color: var(--navy); font-size: 13px; letter-spacing: 0; }
+#duesYearForm :is(select,textarea) { font-weight: 400; }
+#duesYearForm .dues-confirm-label { display: flex; align-items: flex-start; gap: 10px; line-height: 1.5; overflow-wrap: anywhere; }
+#duesYearForm .dues-confirm-label input { min-height: 19px; }
+#duesYearForm select {
+  appearance: none;
+  text-overflow: ellipsis;
+  padding-right: 36px;
+  background: linear-gradient(45deg, transparent 50%, var(--navy) 50%) right 19px center / 6px 6px no-repeat,
+    linear-gradient(135deg, var(--navy) 50%, transparent 50%) right 13px center / 6px 6px no-repeat, white;
+}
+#duesYearMessage { margin: 0; font-size: 14px; }
+#duesYearMessage:empty { display: none; }
+.dues-year-review { display: grid; gap: 5px; padding: 15px; border-left: 3px solid var(--gold); border-radius: 7px; background: var(--soft); color: var(--navy); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.dues-year-review span { color: var(--muted); font-size: 12px; }
+#duesYearCurrent { white-space: pre-line; margin-top: 4px; }
 .dues-correct-button { margin-top: 15px; min-height: 42px; }
 .dues-reverse-form { display: grid; gap: 13px; margin-top: 16px; padding: 18px; border: 1px solid #d8aa4d; border-radius: 11px; background: #fffbf1; }
 .dues-reverse-form > strong { color: var(--navy); font-size: 16px; }

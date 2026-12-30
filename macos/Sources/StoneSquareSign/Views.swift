@@ -4083,6 +4083,8 @@ func signatureDataURL(image: NSImage) -> String? {
 struct DuesView: View {
     @EnvironmentObject var model: AppModel
     @State private var showingAdjustment = false
+    @State private var showingZeffyYears = false
+    @State private var startingPayment: ZeffyDuesPayment?
     @State private var activityRow: DuesRow?
     @State private var correctionNotice: String?
     @State private var correctionNeedsReview = false
@@ -4167,9 +4169,20 @@ struct DuesView: View {
                         Text("BY BROTHER")
                             .font(.system(size: 10, weight: .bold)).tracking(1.5)
                             .foregroundStyle(SignTheme.gold)
-                        Text("Member Balances")
-                            .font(.system(size: 23, weight: .medium, design: .serif))
-                            .foregroundStyle(Color(red: 0.33, green: 0.44, blue: 0.53))
+                        HStack {
+                            Text("Member Balances")
+                                .font(.system(size: 23, weight: .medium, design: .serif))
+                                .foregroundStyle(Color(red: 0.33, green: 0.44, blue: 0.53))
+                            Spacer()
+                            if model.user?.canManageDues == true, ledger.zeffyPayments != nil {
+                                Button("Change Zeffy Payment Year", systemImage: "calendar.badge.clock") {
+                                    startingPayment = nil
+                                    showingZeffyYears = true
+                                }
+                                .help("Change or restore the Masonic year credited for a Zeffy payment.")
+                                .disabled(model.duesLoading)
+                            }
+                        }
                         Text("Brothers needing attention appear first. Open a Brother's activity to review each payment and correct a manual entry.")
                             .font(.system(size: 13)).foregroundStyle(.secondary)
                     }
@@ -4219,12 +4232,25 @@ struct DuesView: View {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
                 if Task.isCancelled { break }
-                await model.loadDues()
+                if !showingZeffyYears { await model.loadDues() }
             }
         }
         .sheet(isPresented: $showingAdjustment) { DuesAdjustmentView(rows: model.dues?.rows ?? []) { await model.loadDues() } }
-        .sheet(item: $activityRow) { row in
-            DuesActivityView(row: row) { adjustmentID, amountCents in
+        .sheet(isPresented: $showingZeffyYears, onDismiss: { startingPayment = nil }) {
+            ZeffyYearView(payment: startingPayment, ledgerYear: model.dues?.duesYear ?? "") { notice, needsReview in
+                correctionNotice = notice
+                correctionNeedsReview = needsReview
+                showingZeffyYears = false
+            }
+            .environmentObject(model)
+        }
+        .sheet(item: $activityRow, onDismiss: {
+            if startingPayment != nil { showingZeffyYears = true }
+        }) { row in
+            DuesActivityView(row: row, changeYear: { payment in
+                startingPayment = payment
+                activityRow = nil
+            }) { adjustmentID, amountCents in
                 await model.loadDues()
                 let updated = model.dues?.rows.first { $0.rosterId == row.rosterId }
                 let reversalFound = updated?.payments.contains {
@@ -4444,6 +4470,7 @@ struct DuesActivityView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let row: DuesRow
+    let changeYear: (ZeffyDuesPayment) -> Void
     let reversed: (Int, Int) async -> Void
     @State private var selectedAdjustmentID: Int?
     @State private var reason = ""
@@ -4518,6 +4545,13 @@ struct DuesActivityView: View {
                             if let adjustmentID = payment.adjustmentId, reversalIDs.contains(adjustmentID) {
                                 Label("Reversed", systemImage: "arrow.uturn.backward.circle")
                                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            }
+                            if model.user?.canManageDues == true, payment.campaign != "manual",
+                               let receipt = model.dues?.zeffyPayments?.first(where: {
+                                   $0.externalId == payment.externalId && $0.rosterId == row.rosterId
+                               }) {
+                                Button("Change Masonic Year") { changeYear(receipt) }
+                                    .disabled(working || model.duesLoading || model.duesError != nil)
                             }
                             if canReverse(payment), let adjustmentID = payment.adjustmentId {
                                 Button("Review Reversal") {

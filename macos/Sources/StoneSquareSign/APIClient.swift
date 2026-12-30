@@ -700,7 +700,18 @@ final class AppModel: ObservableObject {
     @Published var treasuryAlerts: [TreasuryAlert] = []
     @Published var treasuryRecordsRevision = 0
     @Published var checkOrderRecordsRevision = 0
-    @Published var user: User?
+    @Published var user: User? {
+        didSet {
+            // A manager's ledger includes receipt IDs and assignment history.
+            if oldValue?.id != user?.id || oldValue?.canManageDues != user?.canManageDues
+                || oldValue?.canReadDues != user?.canReadDues {
+                duesRequestID = nil
+                dues = nil
+                duesError = nil
+                duesLoading = false
+            }
+        }
+    }
     @Published var signInSession: SignInSession?
     @Published var showSignInNotice = false
     @Published var restoringSession = false
@@ -886,19 +897,22 @@ final class AppModel: ObservableObject {
         return data
     }
 
-    /// Dues. The server refuses anyone who is not the Worshipful Master or a Secretary,
-    /// so a failure here is reported rather than swallowed; a silent empty ledger would
-    /// read as "nobody owes anything", which is the worst possible wrong answer.
+    private var duesRequestID: UUID?
+
     @MainActor
     func loadDues() async {
+        guard user?.canReadDues == true else { return }
+        let requestID = UUID()
+        duesRequestID = requestID
         duesError = nil
         duesLoading = true
-        defer { duesLoading = false }
+        defer { if duesRequestID == requestID { duesLoading = false } }
         do {
-            dues = try await request("/api/dues")
-        } catch ClientError.server(let message) {
-            duesError = message
+            let ledger: DuesLedger = try await request("/api/dues")
+            guard duesRequestID == requestID else { return }
+            dues = ledger
         } catch {
+            guard duesRequestID == requestID else { return }
             duesError = error.localizedDescription
         }
     }

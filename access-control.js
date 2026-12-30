@@ -4,7 +4,7 @@ export const CAPABILITIES = [
  ['building.request','Request use of the Lodge building'],['building.view','View building requests'],['building.decide','Approve or decline building requests'],['calendar.view','View Lodge Calendar'],['calendar.manage','Manage Lodge Calendar events'],
  ['reports.create','Prepare reports'],['minutes.view','View finished meeting minutes'],['minutes.prepare','Prepare and edit meeting minutes'],
  ['treasury.view','View finished treasurer reports'],['treasury.prepare','Prepare and edit treasurer reports'],['treasury.upload','Provide bank records and screenshots'],
- ['dues.self','View own dues'],['dues.ledger','View full dues ledger'],['dues.manage','Record non-Zeffy dues activity'],['suggestions.create','Send confidential suggestions'],['documents.status','View dispensation statuses'],['documents.sign','Sign assigned dispensations'],['candidates.view','View Candidate Tracker'],['candidates.edit','Edit Candidate Tracker records'],
+ ['dues.self','View own dues'],['dues.ledger','View full dues ledger'],['dues.manage','Record manual dues and change Zeffy payment years'],['suggestions.create','Send confidential suggestions'],['documents.status','View dispensation statuses'],['documents.sign','Sign assigned dispensations'],['candidates.view','View Candidate Tracker'],['candidates.edit','Edit Candidate Tracker records'],
  ['proposals.create','Submit and track personal dispensation proposals'],['signature.manage','Manage own signature'],['settings.manage','Own service settings']
 ].map(([id,label])=>({id,label}));
 const personal=['building.request','signature.manage','settings.manage'];

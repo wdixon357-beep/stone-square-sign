@@ -523,6 +523,26 @@ export const initSchema = async (exec = run) => {
     UNIQUE (first_name, last_name)
   )`);
 
+  // Append only. A receipt keeps its Zeffy identity across all Masonic years.
+  await exec(`CREATE TABLE IF NOT EXISTS dues_zeffy_year_changes (
+    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    external_id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    roster_id INTEGER NOT NULL REFERENCES roster(id),
+    campaign_id TEXT NOT NULL,
+    campaign TEXT NOT NULL CHECK (campaign IN ('annual','custom')),
+    amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+    payment_date TEXT NOT NULL,
+    original_year TEXT NOT NULL,
+    from_year TEXT NOT NULL,
+    to_year TEXT NOT NULL CHECK (to_year <> from_year),
+    reason TEXT NOT NULL,
+    entered_by_user_id INTEGER NOT NULL REFERENCES users(id),
+    client_submission_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (external_id, revision),
+    UNIQUE (entered_by_user_id, client_submission_id)
+  )`);
   await exec(`CREATE TABLE IF NOT EXISTS dues_adjustments (
     id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     roster_id INTEGER NOT NULL REFERENCES roster(id),

@@ -45,7 +45,8 @@ await db.dbRun('delete from users where id=?',[driftedUser.lastID]);
 await db.dbRun('delete from users where id=?',[driftedMember.lastID]);
 await db.dbRun('delete from invitations where id=?',[legacyInvite.lastID]);await db.dbRun('delete from invitations where id=?',[legacyAssistantTreasurer.lastID]);await db.dbRun('delete from users where id=?',[migrationUser.lastID]);await db.dbRun("delete from roster where first_name='Legacy' and last_name='Invite'");await db.dbRun("delete from roster where first_name='Drifted' and last_name='Member'");await db.close();
 const zeffyPayment={id:'pay-1',campaign_id:'annual',status:'succeeded',created:Date.UTC(2026,8,1)/1000,amount:5000,buyer:{email:'james@example.org',first_name:'James',last_name:'Member'}};
-const zeffy=createServer((req,res)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({data:[zeffyPayment,{...zeffyPayment}],has_more:false}));});zeffy.listen(0,'127.0.0.1');await once(zeffy,'listening');
+let extraPayments=[];
+const zeffy=createServer((req,res)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({data:[...extraPayments,zeffyPayment,{...zeffyPayment}],has_more:false}));});zeffy.listen(0,'127.0.0.1');await once(zeffy,'listening');
 const loader=path.join(tmp,'dues-generator-loader.mjs');
 await fs.writeFile(loader,`import {setGenerationForTests} from ${JSON.stringify(new URL('../ai-generation.js',import.meta.url).href)};
 setGenerationForTests({initSchema:async()=>{},status:async()=>({configured:true}),forUser:()=>async request=>{
@@ -72,6 +73,40 @@ try{for(let i=0;i<100;i++){try{if((await fetch(base+'/api/health')).ok)break}cat
  check('Another Brother sees only his own balance record',(await api('/api/dues/me',peter.token)).data.row.name.includes('Peter'));
  const legacyTreasuryLogin=await api('/api/auth/login',null,'POST',{email:'legacy-treasurer@fixture.local',password});assert.equal(legacyTreasuryLogin.status,200);
  const treasuryToken=legacyTreasuryLogin.data.token;
+ const yearPath='/api/dues/zeffy-year';
+ const beforeYear=(await api('/api/dues',owner.token)).data;
+ const receipt=beforeYear.zeffyPayments.find(item=>item.externalId==='pay-1');
+ check('Only matched Zeffy receipts are editable, once per payment ID',beforeYear.zeffyPayments.length===1&&receipt.revision===0&&receipt.assignedYear==='2026-2027'&&!mine.data.zeffyPayments);
+ const {externalId,rosterId,dateISO,amountCents,revision}=receipt;
+ const change={externalId,rosterId,dateISO,amountCents,revision,fromYear:receipt.assignedYear,toYear:'2025-2026',
+   reason:'Verified prior year receipt',clientSubmissionId:'00000000-0000-4000-9999-000000000012'};
+ const assign=(token,payload)=>api(yearPath,token,'POST',payload);
+ check('Member cannot reassign a receipt',(await assign(james.token,change)).status===403);
+ for(const patch of [{toYear:'2025-2027'},{toYear:change.fromYear},{reason:''},{revision:-1},{clientSubmissionId:''}])
+   assert.equal((await assign(owner.token,{...change,...patch})).status,400);
+ for(const patch of [{rosterId:peterRosterId},{externalId:'missing'},{amountCents:2},{dateISO:'2025-09-01'},{revision:1},{fromYear:'2024-2025'}])
+   assert.equal((await assign(owner.token,{...change,...patch})).status,409);
+ extraPayments=[{...zeffyPayment,campaign_id:'other'}];
+ check('Conflicting external IDs are blocked even across campaigns',(await assign(owner.token,change)).status===409);
+ extraPayments=[];
+ const changes=await Promise.all([assign(treasuryToken,change),assign(treasuryToken,change)]);
+ assert.deepEqual(changes.map(r=>r.status).sort(),[200,201]);
+ check('Concurrent identical year changes have one receipt',changes[0].data.id===changes[1].data.id);
+ const moved=(await api('/api/dues',owner.token)).data;
+ check('Reassignment removes only one payment and preserves the receipt and original year',moved.totals.collectedCents===beforeYear.totals.collectedCents-amountCents&&moved.zeffyPayments[0].assignedYear===change.toYear&&moved.zeffyPayments[0].originalYear===change.fromYear&&moved.zeffyPayments[0].revision===1);
+ check('My Dues respects the assignment',(await api('/api/dues/me',james.token)).data.row.paidCents===0);
+ check('Stale competing change rejected',(await assign(owner.token,change)).status===409);
+ check('Submission ID cannot be repurposed',(await assign(treasuryToken,{...change,reason:'Different request'})).status===409);
+ const undo={...change,fromYear:change.toYear,toYear:change.fromYear,revision:1,reason:'Restore original year'};
+ check('Restore uses a new, audited revision',(await assign(owner.token,undo)).status===201);
+ check('Replaying a superseded change cannot move a receipt again',(await assign(treasuryToken,change)).data.replayed===true);
+ const restored=(await api('/api/dues',owner.token)).data;
+ assert.deepEqual(restored.rows,beforeYear.rows);
+ check('Ledger restored with version history',restored.zeffyPayments[0].revision===2&&restored.totals.collectedCents===beforeYear.totals.collectedCents);
+ const refund=await api('/api/dues/adjustments',owner.token,'POST',{rosterId,transactionType:'refund',amount:'10',effectiveDate:'2026-10-05',paymentMethod:'Cash',note:'Synthetic refund for transfer test'});
+ assert.equal(refund.status,201);
+ check('Year changes cannot strand a refund',(await assign(owner.token,{...change,revision:2,clientSubmissionId:crypto.randomUUID()})).status===409);
+ assert.equal((await api(`/api/dues/adjustments/${refund.data.id}/reverse`,owner.token,'POST',{reason:'Remove synthetic refund'})).status,201);
  const oldSubmission={rosterId:peterRosterId,transactionType:'payment',amount:'12.50',effectiveDate:'2026-09-12',paymentMethod:'Cash',clientSubmissionId:oldSubmissionId};
  const agedReplay=await api('/api/dues/adjustments',treasuryToken,'POST',oldSubmission);
  check('Exact replay after more than ten minutes returns the original entry',(agedReplay.status===200&&agedReplay.data.replayed===true&&agedReplay.data.id===oldEntry.lastID));

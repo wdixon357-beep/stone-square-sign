@@ -50,11 +50,14 @@ export const fetchAllPayments = async () => {
   for (let page = 0; page < 20; page += 1) {
     const qs = cursor ? `?limit=100&starting_after=${cursor}` : '?limit=100';
     const data = await (await zeffyFetch(`/payments${qs}`)).json();
-    out.push(...(data.data || []));
-    if (!data.has_more || !data.next_cursor) break;
-    cursor = data.next_cursor;
+    if (!Array.isArray(data.data) || typeof data.has_more !== 'boolean')
+      throw new Error('Zeffy API returned an incomplete payments response.');
+    out.push(...data.data);
+    if (!data.has_more) return out;
+    if (!data.next_cursor || data.next_cursor === cursor) break;
+    cursor = encodeURIComponent(data.next_cursor);
   }
-  return out;
+  throw new Error('Zeffy API did not return the complete payments list.');
 };
 
 const forCampaign = (all, id) =>
@@ -103,25 +106,46 @@ export const resolveBrother = (payment, roster) => {
   return null;
 };
 
-export const buildDuesLedger = async () => {
+// Keep the last assignment even after a campaign rotates out of the current year.
+// Never count a stored snapshot as a payment. A live successful receipt is required.
+const latestYearChanges = async () => dbAll(`SELECT DISTINCT ON (external_id)
+    external_id, revision, roster_id, campaign_id, campaign, amount_cents,
+    payment_date, original_year, to_year
+  FROM dues_zeffy_year_changes ORDER BY external_id, revision DESC`);
+
+export const buildDuesLedger = async ({ includeAssignments = false, payments } = {}) => {
   const roster = await loadRoster();
-  const all = await fetchAllPayments();
+  const all = payments ?? await fetchAllPayments();
   const adjustments = await dbAll(`SELECT a.*, u.name AS entered_by_name
     FROM dues_adjustments a JOIN users u ON u.id=a.entered_by_user_id
     WHERE a.dues_year=? ORDER BY a.effective_date DESC, a.id DESC`, [DUES_YEAR]);
 
-  const duesRaw = [
-    ...forCampaign(all, CAMPAIGN_ANNUAL).map((p) => ({ p, campaign: 'annual' })),
-    ...forCampaign(all, CAMPAIGN_CUSTOM).map((p) => ({ p, campaign: 'custom' })),
-  ];
-  const seenPaymentIds = new Set();
-  const dues = duesRaw.filter(({ p }) => {
-    const id = String(p.id || p.payment_id || '');
-    if (!id) return true;
-    if (seenPaymentIds.has(id)) return false;
-    seenPaymentIds.add(id); return true;
-  });
-  const stale = forCampaign(all, CAMPAIGN_STALE);
+  const changes = new Map((await latestYearChanges()).map(change => [change.external_id, change]));
+  const zeffyPayments = [];
+  const dues = [];
+  const seen = new Map();
+  const isCurrent = p => p.campaign_id === CAMPAIGN_ANNUAL || (CAMPAIGN_CUSTOM && p.campaign_id === CAMPAIGN_CUSTOM);
+  const eligibleIds = new Set(all.filter(isCurrent).map(p => String(p.id || p.payment_id || '')).filter(Boolean));
+  for (const p of all) {
+    const externalId = String(p.id || p.payment_id || '');
+    const change = changes.get(externalId);
+    const campaign = change?.campaign || (p.campaign_id === CAMPAIGN_ANNUAL ? 'annual'
+      : CAMPAIGN_CUSTOM && p.campaign_id === CAMPAIGN_CUSTOM ? 'custom' : null);
+    if (!campaign && !eligibleIds.has(externalId)) continue;
+    if (externalId) {
+      const previous = seen.get(externalId);
+      if (previous) {
+        if (previous.status !== p.status || previous.amount !== p.amount || previous.created !== p.created || previous.campaign_id !== p.campaign_id
+          || resolveBrother(previous, roster)?.entry.id !== resolveBrother(p, roster)?.entry.id) {
+          throw Object.assign(new Error('Conflicting Zeffy receipts. Review the payment before continuing.'), { statusCode: 409 });
+        }
+        continue;
+      }
+      seen.set(externalId, p);
+    }
+    if (campaign && p.status === 'succeeded') dues.push({ p, campaign, externalId, change });
+  }
+  const stale = forCampaign(all, CAMPAIGN_STALE).filter(p => !changes.has(String(p.id || p.payment_id || '')));
 
   const rows = new Map();
   for (const r of roster) {
@@ -141,8 +165,23 @@ export const buildDuesLedger = async () => {
   }
 
   const unmatched = [];
-  for (const { p, campaign } of dues) {
+  for (const { p, campaign, externalId, change } of dues) {
     const hit = resolveBrother(p, roster);
+    const dateISO = toISODate(p.created);
+    if (change && (change.campaign_id !== p.campaign_id || change.roster_id !== hit?.entry.id
+      || change.amount_cents !== p.amount || change.payment_date !== dateISO)) {
+      throw Object.assign(new Error('A reassigned Zeffy receipt has changed. Verify the receipt and roster.'), { statusCode: 409 });
+    }
+    const assignedYear = change?.to_year || DUES_YEAR;
+    if (includeAssignments && hit && externalId && p.amount > 0) {
+      const r = hit.entry;
+      zeffyPayments.push({
+        externalId, rosterId: r.id, name: `${r.prefix || 'Bro.'} ${r.first_name} ${r.last_name}`.trim(),
+        dateISO, amountCents: p.amount, campaign, campaignId: p.campaign_id,
+        originalYear: change?.original_year || DUES_YEAR, assignedYear, revision: change?.revision || 0,
+      });
+    }
+    if (assignedYear !== DUES_YEAR) continue;
     if (!hit) {
       unmatched.push({
         dateISO: toISODate(p.created),
@@ -210,6 +249,7 @@ export const buildDuesLedger = async () => {
   for (const row of list) delete row._sortLast;
 
   return {
+    ...(includeAssignments ? { zeffyPayments } : {}),
     duesYear: DUES_YEAR,
     rateCents: DUES_RATE_CENTS,
     paymentLinks: duesPaymentLinks(),

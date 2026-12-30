@@ -733,6 +733,10 @@ const canManageDues = (user = state.user) => DUES_MANAGEMENT_ROLES.has(user?.rol
 const canOpenCheckOrders = (user = state.user) => ['owner', 'secretary', 'assistant_secretary', 'treasurer', 'assistant_treasurer'].includes(user?.role);
 
 const applyWorkspacePermissions = user => {
+  if (!canManageDues(user) || !can('dues.ledger', user)) {
+    if (!$('duesYearModal').classList.contains('hidden')) closeDuesYear();
+    if (state.duesLedger) delete state.duesLedger.zeffyPayments;
+  }
   $('minutesPageDescription').textContent = can('minutes.prepare', user) ? 'Prepare and review meeting minutes. The preparing officer attests, and the Worshipful Master reviews and authorizes distribution.' : 'Read finalized meeting minutes.';
   $('minutesMenuDescription').textContent = can('minutes.prepare', user) ? 'Prepare, review and attest to meeting records' : 'Read finalized meeting minutes';
   $('treasuryMenuDescription').textContent = can('treasury.prepare', user) ? (can('treasury.upload', user) ? 'Upload records, prepare and review reports' : 'Prepare reports and review assigned banking records') : (can('treasury.upload', user) ? 'Provide banking records and read finalized reports' : 'Read finalized treasurer reports');
@@ -805,6 +809,10 @@ const enterWorkspace = async (user, session, { freshLogin = false } = {}) => {
   signatureAuthorization?.dispose();
   checkOrdersWorkspace?.dispose();
   state.user = user;
+  state.duesLedger = null;
+  state.duesLoaded = false;
+  $('duesYearOpen').disabled = true;
+  closeDuesDetail();
   legacyReportBridge.request();
   clearMemberAccessInvite();
   homeAlertsLoaded = false;
@@ -4985,7 +4993,7 @@ const initialize = async () => {
 initialize();
 
 /* ---------- Dues ----------
- * Restricted to the Worshipful Master, the Secretary and the Assistant Secretary.
+ * Management requires the assigned office and dues.manage permission.
  * Rendered needs-attention-first, because the point of the page is knowing who to
  * call, not admiring a total. */
 const money = (cents) => `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -4995,6 +5003,157 @@ const duesDate = value => {
   return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
     .format(new Date(Date.UTC(year, month - 1, day)));
 };
+
+// Keep a snapshot while the ledger polls. A newer revision requires a fresh review.
+const canAssignDuesYear = () => canManageDues() && can('dues.ledger') && state.activeSection === 'dues';
+const duesYearPayment = $('duesYearPayment');
+const duesYearTarget = $('duesYearTarget');
+const duesYearReason = $('duesYearReason');
+const duesYearMessage = $('duesYearMessage');
+const masonicYear = start => `${start}-${start + 1}`;
+const duesYearDate = iso => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', {
+  weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+});
+let duesYearSelection = null;
+let duesYearBusy = false;
+const closeDuesYear = () => {
+  hide($('duesYearModal'));
+  $('duesYearForm').reset();
+  duesYearPayment.replaceChildren();
+  duesYearSelection = null;
+};
+const updateDuesYearReview = () => {
+  const payment = duesYearSelection;
+  $('duesYearConfirmed').checked = false;
+  $('duesYearSubmit').disabled = !payment || !duesYearTarget.value || payment.assignedYear === duesYearTarget.value;
+  if (!payment) return;
+  $('duesYearConfirmation').textContent = `I confirm that ${payment.name}’s ${money(payment.amountCents)} payment dated ${duesYearDate(payment.dateISO)} should move from ${payment.assignedYear} to ${duesYearTarget.value}.`;
+};
+const chooseDuesYearPayment = payment => {
+  duesYearSelection = payment ? { ...payment } : null;
+  duesYearReason.value = '';
+  duesYearReason.setCustomValidity('');
+  $('duesYearFields').disabled = !payment;
+  $('duesYearFields').classList.toggle('hidden', !payment);
+  setMessage(duesYearMessage, '');
+  if (payment) {
+    const moved = payment.assignedYear !== payment.originalYear;
+    $('duesYearName').textContent = payment.name;
+    $('duesYearAmount').textContent = money(payment.amountCents);
+    $('duesYearSource').textContent = `${duesYearDate(payment.dateISO)} · ${payment.campaign === 'annual' ? 'Annual' : 'Custom'} dues`;
+    $('duesYearReference').textContent = `Zeffy ID ${payment.externalId}`;
+    $('duesYearCurrent').textContent = `Current year ${payment.assignedYear}${moved ? '\nOriginal year ' + payment.originalYear : ''}`;
+    const previous = parseInt(state.duesLedger.duesYear, 10) - 1;
+    const preferred = moved ? payment.originalYear : masonicYear(previous);
+    duesYearTarget.replaceChildren(new Option('Choose a Masonic year', ''));
+    for (let year = 2099; year >= 2000; year--) {
+      const value = masonicYear(year);
+      const option = new Option(value === payment.originalYear && moved ? value + ' (original)' : value, value);
+      option.disabled = value === payment.assignedYear;
+      duesYearTarget.add(option);
+    }
+    duesYearTarget.value = payment.assignedYear === preferred ? '' : preferred;
+  }
+  updateDuesYearReview();
+};
+const listDuesYearPayments = (externalId = '') => {
+  const payments = [...(state.duesLedger?.zeffyPayments || [])].sort((a, b) =>
+    a.name.localeCompare(b.name) || b.dateISO.localeCompare(a.dateISO) || a.externalId.localeCompare(b.externalId));
+  duesYearPayment.replaceChildren(new Option('Choose a Zeffy payment', ''));
+  for (const p of payments) {
+    const duplicate = payments.some(other => other !== p && other.name === p.name && other.amountCents === p.amountCents);
+    const suffix = duplicate ? ` · ${duesYearDate(p.dateISO)} · ${p.externalId}` : '';
+    duesYearPayment.add(new Option(`${p.name} · ${money(p.amountCents)}${suffix}`, p.externalId));
+  }
+  duesYearPayment.value = externalId;
+  duesYearPayment.disabled = !payments.length;
+  chooseDuesYearPayment(payments.find(p => p.externalId === externalId));
+  if (!payments.length) setMessage(duesYearMessage, 'There are no matched Zeffy payments available. Refresh the ledger to check for new payments.');
+};
+const openDuesYear = externalId => {
+  if (!canAssignDuesYear() || duesYearBusy) return;
+  hide($('duesYearReload'));
+  show($('duesYearSubmit'));
+  $('duesYearCancel').textContent = 'Cancel';
+  listDuesYearPayments(externalId);
+  show($('duesYearModal'));
+};
+$('duesYearOpen').addEventListener('click', () => openDuesYear());
+$('duesYearClose').addEventListener('click', closeDuesYear);
+$('duesYearCancel').addEventListener('click', closeDuesYear);
+duesYearPayment.addEventListener('change', () => chooseDuesYearPayment(
+  state.duesLedger?.zeffyPayments?.find(p => p.externalId === duesYearPayment.value)));
+duesYearTarget.addEventListener('change', updateDuesYearReview);
+duesYearReason.addEventListener('input', () => {
+  duesYearReason.setCustomValidity('');
+  $('duesYearConfirmed').checked = false;
+});
+const refreshDuesYear = async () => {
+  state.duesLoaded = false;
+  await renderDues(true);
+  return state.duesLoaded && canAssignDuesYear() && Array.isArray(state.duesLedger?.zeffyPayments);
+};
+$('duesYearReload').addEventListener('click', async () => {
+  $('duesYearReload').disabled = true;
+  const selection = duesYearSelection;
+  const refreshed = await refreshDuesYear();
+  $('duesYearReload').disabled = false;
+  if (selection !== duesYearSelection || !canAssignDuesYear()) return;
+  if (refreshed) openDuesYear();
+  else setMessage(duesYearMessage, 'Could not refresh the payments. Try again when the ledger is available.', true);
+});
+$('duesYearForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const payment = duesYearSelection;
+  if (!payment || duesYearBusy || !canAssignDuesYear() || $('duesYearSubmit').disabled) return;
+  const reason = duesYearReason.value.trim();
+  if (reason.length < 5) duesYearReason.setCustomValidity('Enter at least five characters explaining this change.');
+  if (!event.currentTarget.reportValidity()) return;
+  const { externalId, rosterId, dateISO, amountCents, revision, assignedYear: fromYear } = payment;
+  const toYear = duesYearTarget.value;
+  const epoch = state.authEpoch;
+  const current = () => epoch === state.authEpoch && canAssignDuesYear() && duesYearSelection === payment;
+  const controls = [duesYearPayment, $('duesYearFields'), $('duesYearSubmit'), $('duesYearClose'), $('duesYearCancel')];
+  duesYearBusy = true;
+  controls.forEach(control => { control.disabled = true; });
+  setMessage(duesYearMessage, 'Checking the payment…');
+  try {
+    const latest = state.duesLedger?.zeffyPayments?.find(p => p.externalId === externalId);
+    if (!latest || latest.revision !== revision || latest.assignedYear !== fromYear) {
+      throw new Error('This payment changed while you were reviewing it.');
+    }
+    if (state.duesLoading) throw new Error('The ledger is refreshing. Please review the payment again.');
+    const result = await apiFetch('/api/dues/zeffy-year', { method: 'POST', body: JSON.stringify({
+      externalId, rosterId, dateISO, amountCents, revision, fromYear, toYear, reason, clientSubmissionId: crypto.randomUUID(),
+    }) });
+    if (!current()) return;
+    setMessage(duesYearMessage, 'Verifying the credit in the ledger…');
+    const refreshed = await refreshDuesYear();
+    if (!current()) return;
+    const updated = refreshed && state.duesLedger.zeffyPayments.find(p => p.externalId === externalId);
+    if (updated?.assignedYear !== toYear || updated.revision <= revision) {
+      throw new Error('The server accepted the change. The refreshed ledger could not confirm it.');
+    }
+    $('duesYearCurrent').textContent = `Current year ${updated.assignedYear}`;
+    setMessage(duesYearMessage, result.message || `The ledger now credits ${toYear}.`);
+    $('duesYearCancel').textContent = 'Done';
+  } catch (error) {
+    if (!current()) return;
+    setMessage(duesYearMessage, `${error.message} Refresh payments and check the assigned year before trying again.`, true);
+    show($('duesYearReload'));
+  } finally {
+    duesYearBusy = false;
+    controls.forEach(control => { control.disabled = false; });
+    if (current()) {
+      hide($('duesYearSubmit'));
+      $('duesYearSubmit').disabled = true;
+      duesYearPayment.disabled = true;
+      $('duesYearFields').disabled = true;
+      $('duesYearCancel').focus();
+      duesYearMessage.scrollIntoView({ block: 'nearest' });
+    }
+  }
+});
 
 let duesExportBusy = false;
 const exportDuesLedger = async format => {
@@ -5070,6 +5229,14 @@ const renderDuesDetail = (rosterId, { focus = false } = {}) => {
       <p>${escapeMarkup(duesDate(payment.dateISO))}${payment.paymentMethod ? ` · ${escapeMarkup(payment.paymentMethod)}` : ''}${payment.sourceReference ? ` · ${escapeMarkup(payment.sourceReference)}` : ''}</p>
       ${payment.enteredBy ? `<p>Entered by ${escapeMarkup(payment.enteredBy)}</p>` : ''}
       ${payment.note ? `<p>${escapeMarkup(payment.note)}</p>` : ''}`;
+    if (canAssignDuesYear() && payment.campaign !== 'manual' && state.duesLedger.zeffyPayments?.some(
+      p => p.externalId === payment.externalId && p.rosterId === row.rosterId)) {
+      const open = document.createElement('button');
+      open.type = 'button'; open.className = 'secondary dues-correct-button dues-manage-only';
+      open.textContent = 'Change Masonic Year';
+      open.addEventListener('click', () => openDuesYear(payment.externalId));
+      card.append(open);
+    }
     if (duesEntryCanReverse(row, payment)) {
       const open = document.createElement('button'); open.type = 'button'; open.className = 'secondary dues-correct-button';
       open.textContent = 'Correct This Entry';
@@ -5170,11 +5337,15 @@ const renderDuesRows = () => {
 const renderDues = async (force = false) => {
   if (state.duesLoading || !can('dues.ledger')) return;
   if (state.duesLoaded && !force) return;
+  const epoch = state.authEpoch;
   state.duesLoading = true;
   setMessage($('duesMessage'), 'Reading payments from Zeffy…');
   try {
     const led = await apiFetch('/api/dues');
+    if (state.authEpoch !== epoch || !can('dues.ledger')) return;
+    if (!canManageDues()) delete led.zeffyPayments;
     state.duesLedger = led;
+    $('duesYearOpen').disabled = !Array.isArray(led.zeffyPayments);
     $('duesYearLine').textContent =
       `Standard ${led.duesYear} dues rate: ${money(led.rateCents)}. Payments reconcile against both Zeffy campaigns. Life member assessments require separate review.`;
     $('duesCollected').textContent = money(led.totals.collectedCents);
@@ -5211,7 +5382,7 @@ const renderDues = async (force = false) => {
       panel.classList.remove('hidden');
     } else panel.classList.add('hidden');
 
-    setMessage($('duesMessage'), `${led.rows.length} Brothers · updated just now`);
+    setMessage($('duesMessage'), `${led.rows.length} ${led.rows.length === 1 ? 'Brother' : 'Brothers'} · updated just now`);
     state.duesLoaded = true;
   } catch (error) {
     setMessage($('duesMessage'), error.message, true);

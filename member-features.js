@@ -1,6 +1,6 @@
 import { dbAll, dbGet, dbRun, withTransaction } from './db.js';
 import { assertAssistantRecordUnchanged } from './assistant-access.js';
-import { buildDuesLedger, duesConfigured, duesPaymentLinks } from './dues.js';
+import { buildDuesLedger, duesConfigured, duesPaymentLinks, fetchAllPayments } from './dues.js';
 import { DUES_MANAGEMENT_ROLES, hasPermission } from './access-control.js';
 import { prepareManualDuesPayment } from './dues-assistant.js';
 
@@ -23,6 +23,7 @@ const validDate = value => {
 };
 const failure = (statusCode, message) => Object.assign(new Error(message), { statusCode });
 const canManageDues = user => DUES_MANAGEMENT_ROLES.has(user?.role) && hasPermission(user, 'dues.manage');
+export const canChangeZeffyYear = req => !req.assistant && canManageDues(req.user) && hasPermission(req.user, 'dues.ledger');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const sameDuesSubmission = (record, intended) => Number(record.roster_id) === intended.rosterId
   && record.dues_year === intended.duesYear && record.transaction_type === intended.type
@@ -44,6 +45,77 @@ export function mountMemberFeatures(app, {
       if (!row) throw failure(404, 'Your dues record was not found.');
       res.setHeader('Cache-Control', 'private, no-store');
       res.json({ duesYear: ledger.duesYear, rateCents: ledger.rateCents, row, paymentLinks: duesPaymentLinks(), updatedAt: nowIso() });
+    } catch (error) { next(error); }
+  });
+
+  app.post('/api/dues/zeffy-year', requireAuth, async (req, res, next) => {
+    try {
+      if (!canChangeZeffyYear(req)) throw failure(403, 'Dues year editing is restricted to authorized officers.');
+      if (!duesConfigured()) throw failure(503, 'Dues are not connected yet.');
+      const { externalId, rosterId, dateISO, amountCents, revision, fromYear, toYear, reason, clientSubmissionId } = req.body || {};
+      const validYear = value => typeof value === 'string' && /^20\d{2}-\d{4}$/.test(value)
+        && Number(value.slice(5)) === Number(value.slice(0, 4)) + 1;
+      if (!validYear(fromYear) || !validYear(toYear) || fromYear === toYear)
+        throw failure(400, 'Choose a different Masonic year with two consecutive years.');
+      if (typeof reason !== 'string' || reason.trim().length < 5 || reason.trim().length > 500)
+        throw failure(400, 'Enter a reason of 5 to 500 characters.');
+      if (typeof externalId !== 'string' || !externalId || externalId.length > 255
+        || !Number.isSafeInteger(rosterId) || rosterId <= 0 || !Number.isSafeInteger(amountCents) || amountCents <= 0
+        || !Number.isSafeInteger(revision) || revision < 0 || typeof dateISO !== 'string' || !validDate(dateISO)
+        || typeof clientSubmissionId !== 'string' || !UUID.test(clientSubmissionId))
+        throw failure(400, 'Choose a Zeffy receipt and try again.');
+      const key = [req.user.id, clientSubmissionId.toLowerCase()];
+      const replay = async () => {
+        const saved = await dbGet(`SELECT * FROM dues_zeffy_year_changes
+          WHERE entered_by_user_id=? AND client_submission_id=?`, key);
+        if (!saved) return null;
+        if (saved.external_id !== externalId || saved.revision !== revision + 1 || saved.roster_id !== rosterId
+          || saved.amount_cents !== amountCents || saved.payment_date !== dateISO || saved.from_year !== fromYear
+          || saved.to_year !== toYear || saved.reason !== reason.trim())
+          throw failure(409, 'This submission ID was already used for a different change.');
+        return { id: saved.id, replayed: true, message: 'This change was already recorded. Check the refreshed ledger for the latest year.' };
+      };
+      res.setHeader('Cache-Control', 'private, no-store');
+      const saved = await replay();
+      if (saved) return res.json(saved);
+      // Fetch outside the transaction. Rebuild from that response under the member lock
+      // so a different receipt cannot be moved away concurrently against the same refund.
+      const payments = await fetchAllPayments();
+      const stale = () => failure(409, 'The payment or its year has changed. Refresh the ledger and review the receipt.');
+      const result = await withTransaction(async () => {
+        const officer = await dbGet(`SELECT u.role,u.permissions_json,u.access_revoked_at,s.expires_at
+          FROM users u JOIN sessions s ON s.user_id=u.id WHERE u.id=? AND s.id=? FOR SHARE`,
+          [req.user.id, req.authSessionId]);
+        if (!officer || officer.access_revoked_at || !(Date.parse(officer.expires_at) > Date.now())
+          || !canChangeZeffyYear({ user: officer })) throw failure(403, 'Sign in again with dues editing access.');
+        if (!await dbGet('SELECT id FROM roster WHERE id=? FOR UPDATE', [rosterId])) throw stale();
+        const previous = await replay();
+        if (previous) return previous;
+        const ledger = await buildDuesLedger({ includeAssignments: true, payments });
+        const receipt = ledger.zeffyPayments.find(p => p.externalId === externalId);
+        if (!receipt || receipt.rosterId !== rosterId || receipt.amountCents !== amountCents
+          || receipt.dateISO !== dateISO || receipt.assignedYear !== fromYear || receipt.revision !== revision) throw stale();
+        if (fromYear === ledger.duesYear && ledger.rows.find(r => r.rosterId === rosterId)?.paidCents < amountCents)
+          throw failure(409, 'Review refunds and corrections first. This change would leave a negative paid balance.');
+        const timestamp = nowIso();
+        // The unique receipt/revision pair allows only one writer for this exact version.
+        const inserted = await dbRun(`INSERT INTO dues_zeffy_year_changes
+          (external_id,revision,roster_id,campaign_id,campaign,amount_cents,payment_date,original_year,
+           from_year,to_year,reason,entered_by_user_id,client_submission_id,created_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id`,
+          [externalId, revision + 1, rosterId, receipt.campaignId, receipt.campaign, amountCents, dateISO,
+            receipt.originalYear, fromYear, toYear, reason.trim(), ...key, timestamp]);
+        if (!inserted.lastID) {
+          const recorded = await replay();
+          if (recorded) return recorded;
+          throw stale();
+        }
+        const details = { yearChangeId: inserted.lastID, rosterId, amountCents, dateISO, fromYear, toYear, revision: revision + 1 };
+        await dbRun(`INSERT INTO audit_events (user_id,action,ip_address,user_agent,details_json,created_at)
+          VALUES (?,?,?,?,?,?)`, [req.user.id, 'dues_zeffy_year_changed', req.ip, clean(req.get('user-agent'), 500), JSON.stringify(details), timestamp]);
+        return { id: inserted.lastID, replayed: false, message: `Zeffy payment assigned to ${toYear}.` };
+      });
+      res.status(result.replayed ? 200 : 201).json(result);
     } catch (error) { next(error); }
   });
 
